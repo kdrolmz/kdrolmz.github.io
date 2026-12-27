@@ -903,6 +903,29 @@ let cloudDb = null;
 let cloudDocRef = null;
 let cloudAuth = null;
 let cloudPersistenceStarted = false;
+async function getOperatorProfile(db, uid) {
+    const key='olmez-device-profile:'+uid;
+    let cached=null;
+    try { cached=JSON.parse(localStorage.getItem(key)||'null'); }catch(e){}
+    const valid=p=>p && typeof p.plate==='string' && /^\d{2} [A-Z]{1,3} \d{2,4}$/.test(p.plate);
+    if(valid(cached)) return cached;
+    const doc=db.collection('operatorSettings').doc('v500');
+    let timer;
+    try {
+        const snap=await Promise.race([
+            doc.get(),
+            new Promise((_,reject)=>{timer=setTimeout(()=>reject(Object.assign(new Error('Bağlantı zaman aşımı'),{code:'unavailable'})),7000)})
+        ]);
+        const profile=snap.exists?snap.data():null;
+        if (valid(profile)) return profile;
+        if (valid(cached)) return cached;
+        if (snap.metadata && snap.metadata.fromCache) throw Object.assign(new Error('Bağlantı gerekli'),{code:'unavailable'});
+        return null;
+    } catch(e) {
+        if (e.code==='unavailable' && valid(cached)) return cached;
+        throw e;
+    } finally {clearTimeout(timer)}
+}
 function confirmDevicePlate(key) {
     return new Promise(resolve=>{
         const form=document.createElement('form');
@@ -10271,8 +10294,11 @@ function App() {
         }
         setStorageReady(true);
         let unsubAuth = null;
+        let loginSequence = 0;
         if(initCloud() && cloudAuth){
             unsubAuth = cloudAuth.onAuthStateChanged(async function(user){
+                const sequence=++loginSequence;
+                const active=()=>sequence===loginSequence && cloudAuth.currentUser && user && cloudAuth.currentUser.uid===user.uid;
                 if (cloudUnsubRef.current) {
                     cloudUnsubRef.current();
                     cloudUnsubRef.current = null;
@@ -10282,24 +10308,22 @@ function App() {
                 lastCloudServerSigRef.current = '';
                 cloudWriteInFlightSigRef.current = '';
                 if(user && !calendarBridge) {
+                    setAuthBusy(true);
                     try {
-                        const key='olmez-device-profile:'+user.uid;
-                        let settings;
-                        try { settings=JSON.parse(localStorage.getItem(key)||'null'); }catch(e){}
-                        if(!settings || !settings.plate) {
-                            const access=await cloudDb.collection('operatorSettings').doc('accessCheck').get({source:'server'});
-                            if((!cloudAuth.currentUser || cloudAuth.currentUser.uid!==user.uid)) return;
-                            settings=await confirmDevicePlate(key);
-                        }
-                        if((!cloudAuth.currentUser || cloudAuth.currentUser.uid!==user.uid)) return;
-                        PLAKA=settings.plate;operatorPhone=settings.phone||'';
+                        let settings=await getOperatorProfile(cloudDb,user.uid);
+                        if(!active())return;
+                        if(!settings) settings=await confirmDevicePlate('olmez-device-profile:'+user.uid);
+                        if(!active())return;
+                        PLAKA=settings.plate;
+                        operatorPhone=settings.phone||'';
                     } catch(err) {
-                        if ((!cloudAuth.currentUser || cloudAuth.currentUser.uid!==user.uid)) return;
-                        setAuthReady(true);setAuthUser(null);
-                        setAuthError('Bu cihaz doğrulanamadı. İnternet bağlantısını ve hesabınızı kontrol edip tekrar giriş yapın.');
+                        if(!active())return;
+                        setAuthReady(true);setAuthUser(null);setAuthBusy(false);
+                        setAuthError(err.code==='permission-denied' ? 'Bu hesap için erişim izni yok. Yetkili e-posta adresinizle giriş yapın.' : 'Bağlantı kurulamadı. İnternetinizi kontrol edip yeniden deneyin.');
                         return;
                     }
                 }
+                setAuthBusy(false);
                 setAuthUser(user || null);
                 setAuthReady(true);
                 setAuthError('');
@@ -10445,6 +10469,7 @@ function App() {
             setAuthReady(true);
         }
         return function(){
+            loginSequence++;
             if(unsubAuth) unsubAuth();
             if(cloudUnsubRef.current) cloudUnsubRef.current();
             if(saveTimerRef.current) clearTimeout(saveTimerRef.current);
@@ -10625,20 +10650,28 @@ function App() {
     useEffect(() => { try { localStorage.setItem(REMEMBER_ME_KEY, '1'); } catch (e) {} }, []);
     useEffect(() => { try { localStorage.setItem('ko_cross_rates', JSON.stringify(crossRates)); } catch (e) {} }, [crossRates]);
     useEffect(() => { try { if(rememberMe) localStorage.setItem(REMEMBER_EMAIL_KEY, loginEmail || ''); else localStorage.removeItem(REMEMBER_EMAIL_KEY); } catch (e) {} }, [rememberMe, loginEmail]);
-    const loginWithEmail = async () => {
+    const loginWithEmail = async event => {
+        if(event)event.preventDefault();
+        if(authBusy)return;
+        const fields=event && event.currentTarget && event.currentTarget.elements;
+        const email=String(fields && fields.email ? fields.email.value : loginEmail).trim().toLowerCase();
+        const password=fields && fields.password ? fields.password.value : loginPassword;
         if(!cloudAuth){
             console.log('[LOGIN] cloudAuth yok, initCloud tekrar deneniyor');
             initCloud();
         }
         if(!cloudAuth){ setAuthError('Bulut başlatılamadı. İnternet bağlantını kontrol et.'); return; }
-        if(!loginEmail.trim() || !loginPassword){ setAuthError('E-posta ve şifre gir.'); return; }
+        if(!email || !password){ setAuthError('E-posta ve şifre gir.'); return; }
         setAuthBusy(true);
         setAuthError('');
         try{
             const persistence = firebase.auth.Auth.Persistence.LOCAL;
             await cloudAuth.setPersistence(persistence);
-            const cred = await cloudAuth.signInWithEmailAndPassword(loginEmail.trim().toLowerCase(), loginPassword);
-            console.log('[LOGIN] Başarılı:', cred.user.email);
+            if (cloudAuth.currentUser) await cloudAuth.signOut();
+            setAuthBusy(true);
+            await cloudAuth.signInWithEmailAndPassword(email,password);
+            setLoginPassword('');
+            return;
         }catch(err){
             console.error('[LOGIN] Hata:', err);
             const code = err && err.code ? err.code : '';
@@ -13047,7 +13080,7 @@ function App() {
                     React.createElement("div", { className: "ko-auth-title", style: { fontWeight: 450, fontSize: 24, color: NAV, letterSpacing: 0 } }, 'Ölmez Transfer'),
                     React.createElement("div", { className: "ko-auth-sub", style: { color: SB, fontSize: 13, marginTop: 4 } }, 'Profesyonel operasyon ve güvenli canlı senkron')
                 ),
-                React.createElement("div", { className: 'card ko-auth-card', style: { padding: 20, borderRadius: 22, boxShadow: '0 16px 40px rgba(0,0,0,.10)' } },
+                React.createElement("form", { onSubmit:loginWithEmail, className: 'card ko-auth-card', style: { padding: 20, borderRadius: 22, boxShadow: '0 16px 40px rgba(0,0,0,.10)' } },
                     React.createElement("div", { className: "ko-auth-banner", style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 16, padding: '12px 14px', borderRadius: 16, background: 'linear-gradient(135deg,rgba(0,0,0,.06),rgba(118,118,128,.10))', border: '1px solid rgba(0,0,0,.06)' } },
                         React.createElement("div", null,
                             React.createElement("div", { style: { fontWeight: 450, color: NAV, fontSize: 15, marginBottom: 3 } }, 'Güvenli giriş'),
@@ -13056,15 +13089,15 @@ function App() {
                         React.createElement("div", { className: "ko-auth-lock", style: { minWidth: 44, height: 44, borderRadius: 14, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--p-white)', color: NAV, border: '1px solid rgba(0,0,0,.08)', fontSize: 22 } }, '🔒')
                     ),
                     React.createElement("label", { className: 'lbl' }, 'E-posta'),
-                    React.createElement("input", { className: 'inp', value: loginEmail, onChange: e => setLoginEmail(e.target.value), placeholder: 'E-posta adresiniz', autoComplete: 'username', style: { marginBottom: 12, height: 46 } }),
+                    React.createElement("input", { className: 'inp', name:'email',type:'email',autoCapitalize:'none',spellCheck:false,value: loginEmail, onChange: e => setLoginEmail(e.target.value), placeholder: 'E-posta adresiniz', autoComplete: 'username', style: { marginBottom: 12, height: 46 } }),
                     React.createElement("label", { className: 'lbl' }, 'Şifre'),
-                    React.createElement("input", { className: 'inp', type: 'password', value: loginPassword, onChange: e => setLoginPassword(e.target.value), placeholder: 'Şifren', autoComplete: 'current-password', onKeyDown: e => { if (e.key === 'Enter' && !authBusy) loginWithEmail(); }, style: { marginBottom: 12, height: 46 } }),
+                    React.createElement("input", { className: 'inp', type: 'password', name:'password', value: loginPassword, onChange: e => setLoginPassword(e.target.value), placeholder: 'Şifren', autoComplete: 'current-password', style: { marginBottom: 12, height: 46 } }),
                     React.createElement("div", { className: "ko-auth-remember", style: { display: 'flex', alignItems: 'center', gap: 9, marginBottom: 14, padding: '9px 11px', borderRadius: 12, background: 'var(--p-pos-soft)', border: '1px solid var(--p-pos-bd)', color: TX, fontSize: 11.5, lineHeight: 1.4 } },
                         React.createElement("span", { "aria-hidden": true }, '✓'),
                         React.createElement("span", null, 'Bu cihazda bir kez giriş yapman yeterli; oturum güvenli biçimde açık kalır.')
                     ),
                     authError ? React.createElement("div", { style: { background: 'var(--p-neg-soft)', color: 'var(--p-brand)', border: '1px solid var(--p-neg-bd)', borderRadius: 12, padding: '11px 12px', fontSize: 12, marginBottom: 12, lineHeight: 1.45 } }, authError) : null,
-                    React.createElement("button", { className: "ko-auth-login-btn", onClick: loginWithEmail, disabled: authBusy, style: { width: '100%', background: authBusy ? 'var(--p-ink-5)' : 'linear-gradient(135deg,' + NAV + ',' + NAV2 + ')', color: 'var(--p-white)', border: 'none', borderRadius: 14, padding: '14px 14px', fontWeight: 450, fontSize: 15, boxShadow: authBusy ? 'none' : '0 8px 24px rgba(0,0,0,.16)' } }, authBusy ? 'Giriş yapılıyor' : 'Güvenli Giriş Yap'),
+                    React.createElement("button", { className: "ko-auth-login-btn", type:"submit", disabled: authBusy, style: { width: '100%', background: authBusy ? 'var(--p-ink-5)' : 'linear-gradient(135deg,' + NAV + ',' + NAV2 + ')', color: 'var(--p-white)', border: 'none', borderRadius: 14, padding: '14px 14px', fontWeight: 450, fontSize: 15, boxShadow: authBusy ? 'none' : '0 8px 24px rgba(0,0,0,.16)' } }, authBusy ? 'Giriş yapılıyor' : 'Güvenli Giriş Yap'),
                     React.createElement("div", { className: "ko-auth-meta", style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginTop: 14 } },
                         React.createElement("div", { style: { background: 'var(--p-tint-3)', border: '1px solid var(--p-line-3)', borderRadius: 14, padding: '10px 12px' } },
                             React.createElement("div", { style: { fontSize: 11, color: SB, marginBottom: 3 } }, 'Yetki'),
