@@ -7,8 +7,8 @@
   "scope": "./",
   "display": "standalone",
   "display_override": ["standalone", "minimal-ui"],
-  "background_color": "#123D4A",
-  "theme_color": "#123D4A",
+  "background_color": "#10353F",
+  "theme_color": "#10353F",
   "lang": "tr",
   "icons": [
     {
