@@ -4531,7 +4531,8 @@ const icsFold = line => {
     const out = [];
     let part = '', bytes = 0;
     for (const ch of String(line || '')) {
-        const size = new TextEncoder().encode(ch).length;
+        const cp = ch.codePointAt(0);
+        const size = cp < 128 ? 1 : cp < 2048 ? 2 : cp < 65536 ? 3 : 4;
         if (bytes + size > 75) { out.push(part); part = ' '; bytes = 1; }
         part += ch; bytes += size;
     }
@@ -4740,11 +4741,149 @@ function calendarPacket(payload) {
     }
     return {rows:rows.filter(x=>!deleted.has(x.id)),deleted:[...deleted]};
 }
+// Only confirmed server snapshots may update subscriptions. The signing key never goes to the web service.
+const privateCal=(()=>{
+    let uid='',config=null,latest=null,epoch=0,timer=null,request=null,retries=0,sending=false;
+    const observers=new Set();
+    let state={message:'',links:[],paired:false};
+    function report(message,links=[]){
+        state={message,links,paired:!!config};
+        observers.forEach(fn=>fn(state));
+    }
+    function vault(id,action,record){
+        return new Promise((resolve,reject)=>{
+            const db=indexedDB.open('olmez-takvim',1);
+            db.onupgradeneeded=()=>db.result.createObjectStore('keys');
+            db.onerror=()=>reject(db.error);
+            db.onsuccess=()=>{
+                const conn=db.result;
+                try{
+                    const tx=conn.transaction('keys',action==='get'?'readonly':'readwrite');
+                    const store=tx.objectStore('keys');
+                    const op=action==='put'?store.put(record,id):store[action](id);
+                    tx.oncomplete=()=>{conn.close();resolve(op.result)};
+                    tx.onabort=()=>{conn.close();reject(tx.error)};
+                }catch(e){conn.close();reject(e)}
+            }
+        });
+    }
+    function reset(){
+        epoch++;clearTimeout(timer);if(request)request.abort();request=null;
+        config=null;retries=0;sending=false;report('');
+    }
+    async function login(id){
+        uid=id||'';latest=null;reset();const n=epoch;
+        if(!uid)return;
+        try{
+            const item=await vault(uid,'get');
+            if(epoch!==n||!item)return;
+            config=item;schedule()
+        }catch(e){if(epoch===n)report('Takvim ayarına bu cihazda erişilemiyor.')}
+    }
+    async function pair(code){
+        const m=code.trim().match(/^([\w-]{30,200})\.([a-f0-9]{64})$/);
+        if(!m||!uid)throw Error('Takvim kodunu kontrol edin.');
+        const id=uid,n=epoch;
+        const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(m[2]),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+        if(n!==epoch)return;
+        const item={deploy:m[1],key};
+        await vault(id,'put',item);
+        if(n!==epoch)return;
+        reset();config=item;schedule()
+    }
+    async function disconnect(){
+        const id=uid;reset();
+        try{await vault(id,'delete')}catch(e){report('Bu cihazdaki kod silinemedi.')}
+    }
+    function receive(data,stamp,id){
+        if(!uid||uid!==id||!stamp||!Array.isArray(data.t))return;
+        const version=stamp.seconds*1000000+Math.floor(stamp.nanoseconds/1000);
+        if(!Number.isSafeInteger(version)||version<=0||latest&&version<=latest.version)return;
+        latest={data,version};retries=0;
+        if(config)schedule();
+    }
+    async function sign(key,str){
+        const bytes=await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(str));
+        return cloudBytesToBase64(new Uint8Array(bytes)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')
+    }
+    function schedule(){
+        clearTimeout(timer);
+        if(!config)return;
+        if(!latest){report('Sunucudan güncel kayıtlar bekleniyor.');return}
+        if(!sending)timer=setTimeout(publish,120);
+    }
+    async function publish(){
+        if(!config||!latest||sending)return;
+        const cfg=config,n=epoch,snap=latest;
+        sending=true;
+        const ctrl=new AbortController();request=ctrl;
+        const timeout=setTimeout(()=>ctrl.abort(),30000);
+        try{
+            report('Takvimler güncelleniyor…');
+            if(!/^[\w-]{30,200}$/.test(cfg.deploy))throw Error();
+            const base='https://script.google.com/macros/s/'+cfg.deploy+'/exec';
+            const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
+            const check=await fetch(base+'/check/'+nonce,{credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',signal:ctrl.signal});
+            const proofReply=await check.text(),expected=await sign(cfg.key,'verify:'+nonce);
+            if(epoch!==n||latest!==snap)return;
+            if(!check.ok||proofReply!==expected){report('Takvim kodu doğrulanamadı. Hiçbir kayıt gönderilmedi.');return}
+            const rows=calendarSelection(snap.data.t,snap.data.del);
+            if(rows.some(t=>!t.id||!APPLE_CALENDAR_TYPES.some(m=>m.id===transferCalendarBucket(t)))){report('Bazı kayıtlar takvime uygun değil. Son liste korundu.');return}
+            const feeds=APPLE_CALENDAR_TYPES.map(m=>buildAppleCalendarIcs(rows.filter(t=>transferCalendarBucket(t)===m.id),m));
+            const body=JSON.stringify({version:snap.version,feeds});
+            const proof=await sign(cfg.key,body);
+            if(epoch!==n||snap!==latest)return;
+            const res=await fetch(base,{method:'POST',credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',
+                headers:{'Content-Type':'text/plain;charset=utf-8'},body:proof+'\n'+body,signal:ctrl.signal});
+            const result=await res.text();
+            if(epoch!==n||snap!==latest)return;
+            if(result==='DENIED'){report('Kod kabul edilmedi. Bağlantıyı kaldırıp güncel kodu girin.');return}
+            if(result==='SIZE'){report('Takvim boyut sınırı aşıldı. Son liste korundu.');return}
+            if(result==='STALE'){report('Takvimde daha yeni bir sürüm var. Bulut güncellemesi bekleniyor.');return}
+            if(!res.ok||result!=='OK')throw Error();
+            const links=await Promise.all(feeds.map(async(_,i)=>base+'/'+i+'/'+await sign(cfg.key,'read:'+i)+'.ics'));
+            if(epoch===n&&snap===latest){
+                retries=0;
+                report('Abonelikler güncel · '+rows.length+' kayıt',links)
+            }
+        }catch(e){
+            if(epoch===n){
+                report('Takvime ulaşılamadı. Bağlantı yeniden denenecek.');
+                clearTimeout(timer);timer=setTimeout(publish,Math.min(300000,5000*2**Math.min(retries++,6)))
+            }
+        }finally{
+            clearTimeout(timeout);
+            if(epoch===n){sending=false;request=null;if(snap!==latest)schedule()}
+        }
+    }
+    return {login,pair,receive,disconnect,schedule,get:()=>state,watch(fn){observers.add(fn);fn(state);return ()=>observers.delete(fn)}}
+})();
+function CalendarConnection(){
+    const h=React.createElement,[state,set]=useState(privateCal.get),field=useRef(null),[message,tell]=useState('');
+    useEffect(()=>privateCal.watch(set),[]);
+    const btn={border:'1px solid var(--p-line-3)',borderRadius:12,minHeight:42,padding:'8px 11px',fontSize:13,color:NAV,background:'#fff',cursor:'pointer'};
+    const pair=async()=>{try{tell('');await privateCal.pair(field.current.value);if(field.current)field.current.value=''}catch(e){tell('Kod kaydedilemedi. Takvim kodunu ve tarayıcı ayarını kontrol edin.')}};
+    return h('div',{style:{padding:'10px 0 16px'}},
+        !state.paired&&h('div',null,h('p',null,'Özel takvim kodunu bu cihazda bir kez girin. Aynı kodu iPhone ve Mac’te kullanın.'),
+            h('input',{ref:field,type:'password',autoComplete:'off',spellCheck:false,placeholder:'Takvim kodu','aria-label':'Takvim kodu',style:{...btn,fontSize:16,width:'100%',margin:'10px 0'}}),
+            h('button',{type:'button',style:{...btn,width:'100%',background:NAV,color:'#fff'},onClick:pair},'Otomatik aktarımı aç')),
+        h('p',{role:'status',style:{margin:'8px 0'}},message||state.message),
+        state.links.length>0&&h('div',null,h('p',{style:{marginBottom:8}},'Takvimlere iCloud’da bir kez abone olun. Bağlantıları bilen kişi ilgili takvimi okuyabilir. Paylaşmayın.'),
+            h('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:6}},state.links.map((url,i)=>{
+                const m=APPLE_CALENDAR_TYPES[i];
+                return h('button',{key:m.id,type:'button',style:{...btn,borderLeft:'4px solid '+m.color},onClick:()=>{window.location.href=url.replace('https:','webcal:')}},m.name)
+            })),
+            h('details',{style:{margin:'10px 0'}},h('summary',null,'Abonelik bağlantısını kopyala'),state.links.map((url,i)=>h('button',{type:'button',key:i,style:btn,onClick:async()=>tell(await copyText(url)?'Bağlantı kopyalandı.':'Kopyalanamadı.')},APPLE_CALENDAR_TYPES[i].name)))),
+        state.paired&&h('div',{style:{display:'flex',flexWrap:'wrap',gap:7}},
+            h('button',{type:'button',style:btn,onClick:()=>{tell('');privateCal.schedule()}},'Şimdi güncelle'),
+            h('button',{type:'button',style:btn,onClick:()=>{tell('');privateCal.disconnect()}},'Bu cihazdan kaldır')))
+}
+
 function AppleCalendarPanel({onExport}) {
     const h=React.createElement,button={display:'flex',alignItems:'center',justifyContent:'space-between',gap:5,border:'1px solid #dce5e5',background:'#fff',color:NAV,padding:'12px 10px',borderRadius:12,fontSize:13,minHeight:46,cursor:'pointer'};
     return h('section',{style:{padding:'8px 2px',fontSize:13,lineHeight:1.5}},
         h('b',{style:{fontSize:16,fontWeight:550,color:NAV}},'Apple Takvim'),
-        h('p',{style:{margin:'7px 0 15px',color:SB}},'Otomatik aktarım için Mac’te Ölmez Takvim’i açık tutun. iPhone ve Mac’te aynı iCloud takvimlerini kullanın.'),
+        h(CalendarConnection),
         h('details',null,h('summary',{style:{color:NAV,cursor:'pointer',padding:'10px 0'}},'Takvim dosyası indir'),
             h('p',{style:{color:SB,marginBottom:10}},'Tek seferlik kopyadır. Otomatik aktarım açıksa çift kayıt oluşmaması için ayrıca içe aktarmayın.'),
             h('div',{style:{display:'grid',gridTemplateColumns:'repeat(2,minmax(0,1fr))',gap:8}},
@@ -10214,7 +10353,7 @@ function App() {
                 writeCloudSyncFlag(CLOUD_SYNC_READY_KEY, true);
                 writeCloudSyncFlag(CLOUD_SYNC_DIRTY_KEY, false);
                 setSyncPhase('synced');
-                setSyncMessage('MacBook ve iPhone verileri eşit.');
+                setSyncMessage('Bu cihazdaki kayıtlar bulutla eşitlendi.');
                 return;
             }
             cloudWritingRef.current = true;
@@ -10298,6 +10437,7 @@ function App() {
         if(initCloud() && cloudAuth){
             unsubAuth = cloudAuth.onAuthStateChanged(async function(user){
                 const sequence=++loginSequence;
+                if(!calendarBridge)privateCal.login(user&&user.uid);
                 const active=()=>sequence===loginSequence && cloudAuth.currentUser && user && cloudAuth.currentUser.uid===user.uid;
                 if (cloudUnsubRef.current) {
                     cloudUnsubRef.current();
@@ -10373,6 +10513,7 @@ function App() {
                                 setSyncMessage('Buluttaki veri okunamadı; yerel kayıtlar korundu.');
                                 return;
                             }
+                            if(active() && !snap.metadata?.fromCache && !snap.metadata?.hasPendingWrites)privateCal.receive(payload,data.updatedAt,user.uid);
                             const live = persistRef.current || {};
                             const localForMerge = { ...(localPayload || {}) };
                             if (live.__ready) {
@@ -10430,7 +10571,7 @@ function App() {
                             try { localStorage.setItem(STORAGE_KEY, JSON.stringify(mergedPayload)); } catch(e) {}
                             setLastCloudSyncAt(new Date().toISOString());
                             setSyncPhase('synced');
-                            setSyncMessage('MacBook ve iPhone bulutla eşitlendi.');
+                            setSyncMessage('Bu cihazdaki kayıtlar bulutla eşitlendi.');
                         }catch(err){
                             console.error('Cloud snapshot error', err);
                             setSyncPhase('error');
@@ -10470,6 +10611,7 @@ function App() {
         }
         return function(){
             loginSequence++;
+            privateCal.login(null);
             if(unsubAuth) unsubAuth();
             if(cloudUnsubRef.current) cloudUnsubRef.current();
             if(saveTimerRef.current) clearTimeout(saveTimerRef.current);
