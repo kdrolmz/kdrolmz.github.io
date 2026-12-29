@@ -2,7 +2,7 @@
 <html lang="tr">
 <head>
 <meta charset="UTF-8">
-<meta name="v500-release" content="v500-ics-routes-4">
+<meta name="v500-release" content="v500-ics-calendar-24">
 <meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow,noarchive">
 <meta name="referrer" content="no-referrer">
@@ -4801,9 +4801,9 @@ const privateCal=(()=>{
     const receipt='GitHub’a kaydedildi';
     const verifiedHeads=new Map();
     const observers=new Set();
-    let state={message:'',paired:false};
+    let state={message:'',paired:false,auto:false,busy:false};
     function report(message){
-        state={message,paired:!!config};
+        state={message,paired:!!config,auto:!!config&&config.auto!==false,busy:sending};
         observers.forEach(fn=>fn(state));
     }
     function vault(id,action,record){
@@ -4833,7 +4833,7 @@ const privateCal=(()=>{
         try{
             const item=await vault(uid,'get');
             if(epoch!==n||!item)return;
-            config=item;schedule()
+            config=item;report('');schedule()
         }catch(e){if(epoch===n)report('Takvim ayarına bu cihazda erişilemiyor.')}
     }
     async function pair(code){
@@ -4846,7 +4846,15 @@ const privateCal=(()=>{
         if(n!==epoch)return;
         await vault(id,'put',item);
         if(n!==epoch)return;
-        reset();config=item;schedule()
+        reset();config=item;report('');schedule()
+    }
+    async function setAuto(enabled){
+        if(!config)return;
+        const n=epoch,id=uid,updated={...config,auto:!!enabled};
+        await vault(id,'put',updated);
+        if(n!==epoch||uid!==id)return;
+        reset();config=updated;report('');
+        if(enabled)schedule();
     }
     async function disconnect(){
         const id=uid;reset();
@@ -4859,9 +4867,9 @@ const privateCal=(()=>{
         latest={data,version};retries=0;
         if(config)schedule();
     }
-    function schedule(){
+    function schedule(manual=false){
+        if(!config||(!manual&&config.auto===false))return;
         clearTimeout(timer);
-        if(!config)return;
         if(!latest){report('Güncel bulut kayıtları bekleniyor.');return}
         if(!sending)timer=setTimeout(publish,0);
     }
@@ -4976,45 +4984,131 @@ const privateCal=(()=>{
             }
         }finally{
             clearTimeout(timeout);
-            if(epoch===n){sending=false;request=null;if(snap!==latest)schedule()}
+            if(epoch===n){sending=false;request=null;report(state.message);if(snap!==latest)schedule()}
         }
     }
     const resume=()=>{if(config&&latest&&!sending&&document.visibilityState!=='hidden')schedule()};
     window.addEventListener('online',resume);
     document.addEventListener('visibilitychange',resume);
-    return {login,pair,receive,disconnect,schedule,get:()=>state,watch(fn){observers.add(fn);fn(state);return ()=>observers.delete(fn)}}
+    return {login,pair,receive,disconnect,setAuto,schedule,get:()=>state,watch(fn){observers.add(fn);fn(state);return ()=>observers.delete(fn)}}
 })();
-function CalendarConnection(){
-    const h=React.createElement,[state,set]=useState(privateCal.get),field=useRef(null),[message,tell]=useState('');
-    useEffect(()=>privateCal.watch(set),[]);
-    const btn={border:'1px solid var(--p-line-3)',borderRadius:12,minHeight:42,padding:'8px 11px',fontSize:13,color:NAV,background:'#fff',cursor:'pointer'};
-    const pair=async()=>{try{tell('');await privateCal.pair(field.current.value);if(field.current)field.current.value=''}catch(e){tell('GitHub kodunu ve tarayıcı ayarını kontrol edin.')}};
-    return h('div',{style:{padding:'10px 0 16px'}},
-        !state.paired&&h('div',null,h('p',null,'GitHub kodunu bu cihazda bir kez girin. Kodun v500 ve kdrolmz.github.io depolarında Contents okuma ve yazma izni olmalı.'),
-            h('input',{ref:field,type:'password',autoComplete:'off',spellCheck:false,placeholder:'github_pat_','aria-label':'GitHub takvim kodu',style:{...btn,fontSize:16,width:'100%',margin:'10px 0'}}),
-            h('p',{style:{color:SB,fontSize:12,marginBottom:10}},'Yayını açtığınızda tarih, saat, alış ve varış adları, araç türü ve geliş uçuş kodu herkese açık olur. Eski sürümler GitHub geçmişinde kalabilir.'),
-            h('button',{type:'button',style:{...btn,width:'100%',background:NAV,color:'#fff'},onClick:pair},'Otomatik takvim yayınını aç')),
-        h('p',{role:'status',style:{margin:'8px 0'}},message||state.message),
-        state.paired&&h('div',{style:{display:'flex',flexWrap:'wrap',gap:7}},
-            h('button',{type:'button',style:btn,onClick:()=>{tell('');privateCal.schedule()}},'Şimdi güncelle'),
-            h('button',{type:'button',style:btn,onClick:()=>{tell('');privateCal.disconnect()}},'Kodu kaldır')),
-        h('p',{style:{color:SB,marginTop:10}},'Eski abonelikler aynı adresleri kullanır. Takvimleri Apple kendi yenileme aralığında günceller.'),
-        h('details',{style:{marginTop:10}},h('summary',{style:{cursor:'pointer',padding:'6px 0'}},'Apple Takvim abonelikleri'),
-            h('p',{style:{color:SB}},'Zaten aboneyseniz yeniden eklemeyin.'),
-            h('div',{style:{display:'grid',gridTemplateColumns:'repeat(2,minmax(0,1fr))',gap:7,marginTop:8}},
-                APPLE_CALENDAR_TYPES.map(m=>h('a',{key:m.id,href:'webcal://kdrolmz.github.io/v500/'+m.filename,style:{...btn,display:'flex',alignItems:'center',borderLeft:'4px solid '+m.color,textDecoration:'none'}},m.name)))))
+const APPLE_CALENDAR_WEB_BASE = 'https://kdrolmz.github.io/v500/';
+const APPLE_CALENDAR_WEBCAL_BASE = 'webcal://kdrolmz.github.io/v500/';
+const appleCalendarUrl = meta => APPLE_CALENDAR_WEB_BASE + meta.filename;
+const appleCalendarWebcalUrl = meta => APPLE_CALENDAR_WEBCAL_BASE + meta.filename;
+function CalendarSubscriptionDialog({meta,onClose}) {
+    const h=React.createElement;
+    const [message,setMessage]=useState('');
+    const url=appleCalendarUrl(meta);
+    return h('div',{className:'ko-calendar-link-overlay',onClick:onClose},h('section',{className:'ko-calendar-link-dialog',role:'dialog','aria-modal':true,'aria-label':'Apple Takvim aboneliği',onClick:e=>e.stopPropagation(),onKeyDown:e=>{if(e.key==='Escape')onClose();}},
+        h('header',null,h('div',null,h('small',null,'APPLE TAKVİM'),h('h2',null,meta.name)),h('button',{type:'button','aria-label':'Takvim bağlantısını kapat',onClick:onClose},'×')),
+        h('p',null,'Uygulama içi tarayıcı webcal bağlantısını açamıyorsa aşağıdaki HTTPS adresini Apple Takvim aboneliğine yapıştırın.'),
+        h('label',null,'Takvim adresi',h('input',{readOnly:true,value:url,'aria-label':'HTTPS takvim adresi',onFocus:e=>e.target.select()})),
+        h('button',{type:'button',className:'ko-calendar-copy',onClick:async()=>{const ok=await copyText(url);setMessage(ok?'Bağlantı kopyalandı. Apple Takvim’e yapıştırabilirsiniz.':'Otomatik kopyalanamadı. Adres alanına basılı tutup tamamını kopyalayın.');}},'HTTPS bağlantısını kopyala'),
+        h('div',{className:'ko-calendar-help'},h('b',null,'iPhone'),h('p',null,'Takvim → Takvimler → Takvim Ekle → Abonelik Takvimi Ekle. Adresi yapıştırın.'),h('b',null,'Mac'),h('p',null,'Takvim → Dosya → Yeni Takvim Aboneliği. Adresi yapıştırın.')),
+        h('a',{href:appleCalendarWebcalUrl(meta)},'Safari’den Apple Takvim’i doğrudan aç ↗'),
+        h('small',null,'Aynı takvime tekrar abone olmayın. Yenileme zamanını Apple belirler.'),
+        h('p',{role:'status'},message)));
 }
-
 function AppleCalendarPanel({onExport}) {
-    const h=React.createElement,button={display:'flex',alignItems:'center',justifyContent:'space-between',gap:5,border:'1px solid #dce5e5',background:'#fff',color:NAV,padding:'12px 10px',borderRadius:12,fontSize:13,minHeight:46,cursor:'pointer'};
-    return h('section',{style:{padding:'8px 2px',fontSize:13,lineHeight:1.5}},
-        h('b',{style:{fontSize:16,fontWeight:550,color:NAV}},'Apple Takvim'),
-        h(CalendarConnection),
-        h('details',null,h('summary',{style:{color:NAV,cursor:'pointer',padding:'10px 0'}},'Takvim dosyası indir'),
-            h('p',{style:{color:SB,marginBottom:10}},'Tek seferlik kopyadır. Otomatik aktarım açıksa çift kayıt oluşmaması için ayrıca içe aktarmayın.'),
-            h('div',{style:{display:'grid',gridTemplateColumns:'repeat(2,minmax(0,1fr))',gap:8}},
-            APPLE_CALENDAR_TYPES.map(m=>h('button',{key:m.id,type:'button',style:{...button,borderLeft:'4px solid '+m.color},onClick:()=>onExport(m.id)},m.name,' ↓'))),
-            h('button',{type:'button',style:{...button,width:'100%',marginTop:9},onClick:()=>onExport()},'Tüm takvimleri indir','↓')));
+    const [state,update]=useState(privateCal.get);
+    const [githubCalendarToken,setGithubCalendarToken]=useState('');
+    const [selected,openAppleCalendarSubscription]=useState(null);
+    const [pending,wait]=useState(false),[error,notice]=useState('');
+    useEffect(()=>privateCal.watch(update),[]);
+    const githubCalendarAuto=state.auto,githubCalendarBusy=pending||state.busy;
+    const githubCalendarMsg=error||state.message;
+    const canSave=!!githubCalendarToken.trim()||state.paired;
+    const downloadStyle={fontSize:12,background:'white',border:'1px solid '+BOR,color:NAV,minHeight:40,borderRadius:11};
+    const act=async fn=>{
+        if(pending)return;
+        wait(true);notice('');
+        try{await fn()}catch(e){notice('Anahtar kaydedilemedi. GitHub kodunu ve tarayıcı ayarlarını kontrol edin.')}
+        finally{wait(false)}
+    };
+    const save=()=>act(async()=>{
+        if(githubCalendarToken.trim()){
+            await privateCal.pair(githubCalendarToken.trim());
+            setGithubCalendarToken('');
+        }else if(state.paired)await privateCal.setAuto(true);
+        else notice('Önce GitHub anahtarını girin.');
+    });
+    const toggle=()=>state.paired?act(()=>privateCal.setAuto(!state.auto)):save();
+    const publish=()=>{
+        if(githubCalendarToken.trim())return notice('Önce yeni anahtarı kaydedin.');
+        if(!state.paired)return notice('Önce GitHub anahtarını girin.');
+        notice('');privateCal.schedule(true);
+    };
+const bolumBaslik = t => React.createElement("div", { style: { fontSize: 10, fontWeight: 600, color: SB, letterSpacing: .16 + 'em', textTransform: 'uppercase', margin: '2px 0 8px' } }, t);
+    return React.createElement(React.Fragment,null,
+        React.createElement("div", { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, background: INP, border: '1px solid ' + BOR, borderRadius: 14, padding: '12px 13px', marginBottom: 14 } },
+            React.createElement("div", { style: { minWidth: 0 } },
+                React.createElement("div", { style: { fontSize: 12.5, fontWeight: 500, color: TX } }, githubCalendarAuto ? "Otomatik yayın açık" : "Otomatik yayın kapalı"),
+                React.createElement("div", { style: { fontSize: 10.5, color: SB, marginTop: 2, lineHeight: 1.35 } }, "Ekleme, düzeltme ve silmeler yayımlanır. Apple Takvim kendi aralığında yenilenir.")),
+            React.createElement("button", {
+                type: "button", role: "switch", "aria-checked": githubCalendarAuto, "aria-label": "Otomatik takvim yayını", disabled:pending,onClick:toggle,
+                style: {
+                    flexShrink: 0, width: 52, height: 30, borderRadius: 999, border: 'none', cursor: 'pointer', padding: 3,
+                    background: githubCalendarAuto ? G : 'var(--p-ink-5)', display: 'flex',
+                    justifyContent: githubCalendarAuto ? 'flex-end' : 'flex-start', transition: 'all .18s ease'
+                }
+            }, React.createElement("span", { style: { width: 24, height: 24, borderRadius: '50%', background: 'var(--p-white)', boxShadow: '0 1px 3px rgba(0,0,0,.25)', display: 'block' } }))),
+        bolumBaslik('GitHub Erişimi · Eski Anahtarın'),
+        React.createElement("div", { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) auto', gap: 7, marginBottom: 7 } },
+            React.createElement("input", {
+                type: "password", inputMode: "text", value: githubCalendarToken,
+                onChange: e => setGithubCalendarToken(e.target.value),
+                placeholder: state.paired?'••••••••••••':'Eski GitHub anahtarını buraya yapıştır', "aria-label": "GitHub erişim anahtarı", autoComplete: "off", autoCorrect: "off",
+                autoCapitalize: "off", spellCheck: false, name: "ko-gh-token-field",
+                "data-1p-ignore": "true", "data-lpignore": "true", "data-form-type": "other",
+                className: "inp", style: { width: '100%', fontSize: 16, padding: '11px 12px', background: 'var(--p-info-soft)' }
+            }),
+            React.createElement("button", {
+                type: "button",
+            onClick:()=>act(async()=>{setGithubCalendarToken('');await privateCal.disconnect()}),disabled:pending,
+                style: { background: 'var(--p-white)', color: SB, border: '1.5px solid ' + BOR, borderRadius: 11, padding: '11px 13px', fontSize: 11.5, fontWeight: 450, cursor: 'pointer', whiteSpace: 'nowrap' }
+            }, "Sil")),
+        React.createElement('div',{style:{fontSize:10.5,color:SB,lineHeight:1.4,marginBottom:12}},
+            state.paired?'Anahtar bu cihazda kayıtlı. Yeni anahtar girmene gerek yok.':'Anahtar her cihazda ayrı saklanır. V500 ve kdrolmz.github.io için dosya okuma ve yazma izni gerekir.'),
+        React.createElement("button", {
+            type: "button", disabled: githubCalendarBusy || !canSave,
+            onClick:save,
+            style: { width: '100%', background: NAV, color: 'var(--p-white)', border: 'none', borderRadius: 13, padding: 13, fontSize: 13, fontWeight: 500, cursor: 'pointer', marginBottom: 8, opacity: githubCalendarBusy || !canSave ? .5 : 1 }
+        }, "Anahtarı Kaydet ve Otomatik Eşitle"),
+        React.createElement("button", {
+            type: "button", onClick: publish, disabled: githubCalendarBusy,
+            style: {
+                width: '100%', background: githubCalendarBusy ? 'var(--p-ink-5)' : NAV, color: 'var(--p-white)',
+                border: 'none', borderRadius: 13, padding: 13, fontSize: 13.5, fontWeight: 500,
+                cursor: githubCalendarBusy ? 'default' : 'pointer', marginBottom: 8
+            }
+        }, githubCalendarBusy ? "Yayınlanıyor…" : "⟳ Takvimi Şimdi Yayınla"),
+        React.createElement("div", {
+            style: {
+                fontSize: 10.5, lineHeight: 1.4, marginBottom: 16, textAlign: 'center',
+                color: githubCalendarMsg && /hata|yanlış|eksik|görünmüyor|kabul|Repo|Token/i.test(githubCalendarMsg) ? R : SB,
+                fontWeight: githubCalendarMsg ? 500 : 450
+            }
+        }, githubCalendarMsg || "Yayınladıktan sonra aşağıdaki takvimlere bir kez abone ol."),
+        bolumBaslik('Takvimlere Abone Ol'),
+        React.createElement("div", { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 7 } },
+            APPLE_CALENDAR_TYPES.map(meta => React.createElement("button", {
+                key: meta.id, type: "button", onClick: () => openAppleCalendarSubscription(meta),
+                style: {
+                    display: 'flex', alignItems: 'center', gap: 8, background: 'var(--p-white)', color: TX,
+                    border: '1px solid ' + BOR, borderLeft: '4px solid ' + meta.color, borderRadius: 11,
+                    padding: '11px 11px', fontSize: 12, fontWeight: 450, cursor: 'pointer', textAlign: 'left'
+                }
+            },
+                React.createElement("span", { style: { width: 9, height: 9, borderRadius: '50%', background: meta.color, flexShrink: 0 } }),
+                React.createElement("span", null, meta.id === 'arrival' ? 'Gelen Yolcu' : meta.id === 'departure' ? 'Giden Yolcu' : meta.id === 'tour' ? 'Turlar' : meta.id === 'shortpass' ? 'Kısa Pas' : meta.id === 'dugun' ? 'Düğün' : meta.id === 'intercity' ? 'VIP Tahsis' : (String(meta.name || '').replace(/^KÖ\s*/, '') || meta.id))))),
+        React.createElement("div", { style: { fontSize: 10, color: SB, lineHeight: 1.45, marginTop: 10, textAlign: 'center' } },
+            "Altı takvim ayrı görünür. Bağlantılar herkese açıktır. Tarih, saat, alış ve varış adları, araç türü ve geliş uçuş kodu görünür. Eski sürümler GitHub geçmişinde kalabilir."),
+        React.createElement('details',{style:{marginTop:12}},React.createElement('summary',{style:{color:SB,fontSize:12,cursor:'pointer'}},'Takvim dosyası indir'),
+            React.createElement('div',{style:{display:'grid',gridTemplateColumns:'repeat(2,minmax(0,1fr))',gap:7,marginTop:8}},
+                APPLE_CALENDAR_TYPES.map(m=>React.createElement('button',{key:m.id,type:'button',style:downloadStyle,onClick:()=>onExport(m.id)},m.name+' ↓')),
+                React.createElement('button',{type:'button',style:{...downloadStyle,gridColumn:'1 / -1'},onClick:()=>onExport()},'Tüm takvimleri indir ↓'))),
+        selected&&React.createElement(CalendarSubscriptionDialog,{meta:selected,onClose:()=>openAppleCalendarSubscription(null)}));
 }
 function tourCommissionTotal(t) {
     if (!t)
