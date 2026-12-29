@@ -2,7 +2,7 @@
 <html lang="tr">
 <head>
 <meta charset="UTF-8">
-<meta name="v500-release" content="v500-ics-restored">
+<meta name="v500-release" content="v500-ics-route-2">
 <meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow,noarchive">
 <meta name="referrer" content="no-referrer">
@@ -4659,6 +4659,8 @@ const appleCalendarDescription = t => {
         if (flight) lines.push('🛬 Uçuş: ' + flight);
     }
     if (lines.length) lines.push('');
+    const feed=APPLE_CALENDAR_TYPES.find(m=>m.id===transferCalendarBucket(t));
+    if(feed)lines.push('Tür: '+feed.name);
     lines.push('Diğer ayrıntılar için V500’e girin.');
     return lines.join('\n');
 };
@@ -4689,7 +4691,7 @@ const buildAppleCalendarIcs = (transfers, meta) => {
             'UID:' + icsEscape('ko-transfer-' + String(t.id || transferDuplicateKey(t)) + '@olmeztur'),
             'DTSTAMP:' + icsUtcDateTime(now),
             'LAST-MODIFIED:' + icsUtcDateTime(isNaN(updated.getTime()) ? now : updated),
-            'SEQUENCE:' + Math.max(0, Math.floor((isNaN(updated.getTime()) ? now.getTime() : updated.getTime()) / 1000)),
+            'SEQUENCE:' + Math.max(0, Math.floor((isNaN(updated.getTime()) ? now.getTime() : updated.getTime()) / 1000)) + (t.calendarRevision||0),
             'DTSTART:' + icsUtcDateTime(start),
             'DTEND:' + icsUtcDateTime(end),
             'SUMMARY:' + icsEscape(appleCalendarTitle(t)),
@@ -4751,11 +4753,17 @@ function publicCalendarPlace(value){
     if(/sabiha gokcen|sabiha havaliman/.test(x))return 'Sabiha Gökçen Havalimanı';
     if(/istanbul (yeni )?(havaliman|hava alan|airport|hvl)|iga airport/.test(x))return 'İstanbul Havalimanı';
     if(/esenboga|adnan menderes|yenisehir havaliman/.test(x))return (/esenboga/.test(x)?airports.ESB:/adnan/.test(x)?airports.ADB:airports.YEI)+' Havalimanı';
+    if(/ (karya guclu is merkezi|almira hotel|almira otel|tugcu hotel|kayhan city hotel|hasanaga|setbasi|altiparmak|marigold hotel|hotel buirsier|soganli bursa) /.test(x))return 'Bursa';
+    if(/ (bahcesehir|bayrampasa|nisantasi|grand tarabya|black tulip hotel|vadistanbul|dosso dossi hotel golden horn) /.test(x))return 'İstanbul';
     const found=calendarPlaces.find(([term])=>x.includes(term));
     if(found)return found[1]+(/havaliman|airport/.test(x)?' Havalimanı':'');
     if(/ (nilufer|osmangazi|yildirim|cekirge|gorukle|fomara|heykel|ozdilek|kestel|gursu) /.test(x))return 'Bursa';
     if(/ (fatih|taksim|besiktas|sisli|basaksehir|beyoglu|pendik|kadikoy|bakirkoy|uskudar|sultanahmet|levent|bomonti|aksaray istanbul) /.test(x))return 'İstanbul';
-    return /havaliman|airport/.test(x)?'Havalimanı':'';
+    if(/havaliman|airport|havaalani/.test(x))return 'Havalimanı';
+    if(/ (hotel|otel|resort) /.test(x))return 'Otel';
+    if(/ is merkezi /.test(x))return 'İş Merkezi';
+    if(/ terminal /.test(x))return 'Terminal';
+    return '';
 }
 function calendarRow(t){
     const kind=transferCalendarBucket(t);
@@ -4763,17 +4771,19 @@ function calendarRow(t){
     const f=String(t.flightCode||'').replace(/\s/g,'').toUpperCase();
     const id=String(t.id);
     const time=String(t.time||'09:00').trim().split(':');
+    const route=['arrival','departure','intercity','shortpass'].includes(kind);
+    const pickup=publicCalendarPlace(t.pickup)||(route?'Alış noktası':'');
+    const dropoff=publicCalendarPlace(t.dropoff)||(route?'Varış noktası':'');
     return {id:/^\d{13}(-[a-z0-9]{4,10})?$/.test(id)?id:'v-'+koFastHash('calendar:'+id)+'-'+koFastHash(id+':v500'),
-        transferType:kind,date:t.date,time:time[0].padStart(2,'0')+':'+time[1].slice(0,2),
-        pickup:publicCalendarPlace(t.pickup),dropoff:publicCalendarPlace(t.dropoff),
+        calendarRevision:1,transferType:kind,date:t.date,time:time[0].padStart(2,'0')+':'+time[1].slice(0,2),
+        pickup,dropoff,
         vehicle:v?v.id:'',flightCode:kind==='arrival'&&/^(?:[A-Z][A-Z0-9]|[0-9][A-Z])[0-9]{1,4}[A-Z]?$/.test(f)?f:'',
         updatedAt:t.clientUpdatedAt||t.updatedAt||t.createdAt||undefined};
 }
 
 const privateCal=(()=>{
     let uid='',config=null,latest=null,epoch=0,timer=null,request=null,retries=0,sending=false;
-    const target='kdrolmz/kdrolmz.github.io',prefix='v500/',api='https://api.github.com/repos/'+target;
-    const trusted=repo=>repo.full_name===target&&repo.private===false&&repo.default_branch==='main';
+    const source='kdrolmz/v500',site='kdrolmz/kdrolmz.github.io';
     const receipt='GitHub’a kaydedildi';
     const observers=new Set();
     let state={message:'',paired:false};
@@ -4846,67 +4856,85 @@ const privateCal=(()=>{
         const cfg=config,n=epoch,snap=latest;
         sending=true;
         const ctrl=new AbortController();request=ctrl;
-        const timeout=setTimeout(()=>ctrl.abort(),35000);
+        const timeout=setTimeout(()=>ctrl.abort(),60000);
         const active=()=>epoch===n&&snap===latest&&!!uid;
         try{
             report('Takvim dosyaları karşılaştırılıyor…');
             const token=new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:cfg.iv},cfg.key,cfg.cipher));
-            async function github(suffix,method='GET',body){
-                if(!active())throw Error();
-                const res=await fetch(api+suffix,{method,credentials:'omit',referrerPolicy:'no-referrer',
-                    cache:'no-store',redirect:'error',headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json',
-                    'Content-Type':'application/json'},signal:ctrl.signal,body:body?JSON.stringify(body):undefined});
-                if(res.status===401)stop('Kod geçersiz veya süresi dolmuş. Kodu kaldırıp tekrar girin.');
-                if(res.status===403 && res.headers?.get('x-ratelimit-remaining')!=='0')stop(target+' için Contents okuma ve yazma izni gerekiyor.');
-                if(res.status===404)stop('Bu kod '+target+' deposuna erişemiyor.');
-                if(res.status===422)stop('GitHub güncellemeyi kabul etmedi. Yayınlanan takvim korundu. Şimdi güncelle ile tekrar deneyin.');
-                if(!res.ok)throw Error();
-                return res.json()
-            }
-            const repo=await github('');
-            if(!trusted(repo))stop('Hedef depo doğrulanamadı. Hiçbir dosya gönderilmedi.');
-            const ref=await github('/git/ref/heads/main');
-            const head=ref.object.sha;
-            const commit=await github('/git/commits/'+head);
-            const root=commit.tree.sha;
-            const tree=await github('/git/trees/'+root+'?recursive=1');
-            if(tree.truncated||!Array.isArray(tree.tree))stop('Dosyalar doğrulanamadı. Son liste korundu.');
-            const entries=new Map(tree.tree.map(e=>[e.path,e]));
-            const manifest=prefix+'apple-takvim-durum.json';
-            const control=entries.get(manifest);
-            let before=null;
-            if(control){
-                const blob=await github('/git/blobs/'+control.sha);
-                try{before=JSON.parse(new TextDecoder().decode(cloudBase64ToBytes(blob.content.replace(/\s/g,''))))}catch(e){}
-                if(!before||before.format!=='olmez-ics-1'||!Number.isSafeInteger(before.version)||!Array.isArray(before.hashes))stop('Takvim sürümü okunamadı. Mevcut liste korundu.');
-                if(before.version>snap.version)stop('Daha güncel takvim korunuyor. Sunucudan son kayıt bekleniyor.');
-            }
             const deleted=new Set((snap.data.del||[]).map(String));
             const candidates=snap.data.t.filter(x=>x&&x.status!=='iptal'&&!deleted.has(String(x.id)));
             const rows=calendarSelection(candidates,[]).filter(x=>x.id&&APPLE_CALENDAR_TYPES.some(m=>m.id===transferCalendarBucket(x)));
             const skipped=candidates.length-rows.length;
             if(skipped&&!rows.length)stop('Geçerli kayıt bulunamadı. Mevcut takvim korundu.');
-            const hashes=[],edits=[];
-            for(const m of APPLE_CALENDAR_TYPES){
-                const chosen=rows.filter(t=>transferCalendarBucket(t)===m.id).sort((a,b)=>String(a.id)<String(b.id)?-1:String(a.id)>String(b.id)?1:0);
-                const safe=chosen.map(calendarRow);
+            const feeds=await Promise.all(APPLE_CALENDAR_TYPES.map(async m=>{
+                const safe=rows.filter(t=>transferCalendarBucket(t)===m.id).map(calendarRow).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
                 const input=JSON.stringify([m.name,m.color,safe.map(t=>[t.id,t.date,t.time,appleCalendarTitle(t),appleCalendarDescription(t)])]);
                 const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(input));
-                const hash=cloudBytesToBase64(new Uint8Array(digest));
-                const path=prefix+m.filename;
-                if(!before||before.hashes[hashes.length]!==hash||!entries.has(path)){
-                    edits.push({path,type:'blob',mode:'100644',content:buildAppleCalendarIcs(safe,m)});
+                return {m,safe,hash:cloudBytesToBase64(new Uint8Array(digest))};
+            }));
+            const hashes=feeds.map(f=>f.hash);
+            async function syncRepo(target){
+                const primary=target===source,prefix=primary?'':'v500/',api='https://api.github.com/repos/'+target;
+                async function github(suffix,method='GET',body){
+                    if(!active())throw Error();
+                    const res=await fetch(api+suffix,{method,credentials:'omit',referrerPolicy:'no-referrer',
+                        cache:'no-store',redirect:'error',headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json',
+                        'Content-Type':'application/json'},signal:ctrl.signal,body:body?JSON.stringify(body):undefined});
+                    if(res.status===401)stop('Kod geçersiz veya süresi dolmuş. Kodu kaldırıp tekrar girin.');
+                    if(res.status===403 && res.headers?.get('x-ratelimit-remaining')!=='0'){
+                        const msg=String((await res.json().catch(()=>({}))).message||'');
+                        if(/rate limit|abuse/i.test(msg))throw Error();
+                        if(/accessible by|permission|write access/i.test(msg))stop('Bu cihazdaki kod için '+target+' deposunu ve Contents → Read and write ayarını kontrol edin.');
+                        stop('GitHub '+target+' için '+(method==='GET'?'okumayı':'yazmayı')+' reddetti (403).');
+                    }
+                    if(res.status===404)stop('Bu kod '+target+' deposuna erişemiyor.');
+                    if(res.status===422)stop('GitHub güncellemeyi kabul etmedi. Yayınlanan takvim korundu. Şimdi güncelle ile tekrar deneyin.');
+                    if(!res.ok)throw Error();
+                    return res.json()
                 }
-                hashes.push(hash);
+                const repo=await github('');
+                if(repo.full_name!==target||repo.private!==primary||repo.default_branch!=='main')stop('Hedef depo doğrulanamadı. Hiçbir dosya gönderilmedi.');
+                const ref=await github('/git/ref/heads/main');
+                const head=ref.object.sha;
+                const commit=await github('/git/commits/'+head);
+                const root=commit.tree.sha;
+                const tree=await github('/git/trees/'+root+'?recursive=1');
+                if(tree.truncated||!Array.isArray(tree.tree))stop('Dosyalar doğrulanamadı. Son liste korundu.');
+                const entries=new Map(tree.tree.map(e=>[e.path,e]));
+                const manifest=prefix+'apple-takvim-durum.json';
+                const control=entries.get(manifest);
+                let before=null;
+                if(control){
+                    const blob=await github('/git/blobs/'+control.sha);
+                    try{before=JSON.parse(new TextDecoder().decode(cloudBase64ToBytes(blob.content.replace(/\s/g,''))))}catch(e){}
+                    if(!before||!['olmez-ics-1','olmez-ics-2'].includes(before.format)||!Number.isSafeInteger(before.version)||!Array.isArray(before.hashes))stop('Takvim sürümü okunamadı. Mevcut liste korundu.');
+                    if(before.version>snap.version)stop('Daha güncel takvim korunuyor. Sunucudan son kayıt bekleniyor.');
+                }
+                const edits=[];
+                for(const [i,feed] of feeds.entries()){
+                    const path=prefix+feed.m.filename;
+                    if(!before||before.format!=='olmez-ics-2'||before.hashes[i]!==feed.hash||!entries.has(path)){
+                        if(!feed.content)feed.content=buildAppleCalendarIcs(feed.safe,feed.m);
+                        edits.push({path,type:'blob',mode:'100644',content:feed.content});
+                    }
+                }
+                if(edits.length){
+                    if(before&&before.format==='olmez-ics-2'&&before.version===snap.version&&JSON.stringify(before.hashes)!==JSON.stringify(hashes))stop('Çakışan sürüm bulundu. Güncel takvimi korumak için aktarım durdu.');
+                    edits.push({path:manifest,type:'blob',mode:'100644',content:JSON.stringify({format:'olmez-ics-2',version:snap.version,hashes})});
+                    const next=await github('/git/trees','POST',{base_tree:root,tree:edits});
+                    const update=await github('/git/commits','POST',{parents:[head],tree:next.sha,message:'V500 · Apple Takvim'});
+                    await github('/git/refs/heads/main','PATCH',{sha:update.sha,force:false})
+                }
             }
-            if(edits.length){
-                if(before&&before.version===snap.version&&JSON.stringify(before.hashes)!==JSON.stringify(hashes))stop('Çakışan sürüm bulundu. Güncel takvimi korumak için aktarım durdu.');
-                edits.push({path:manifest,type:'blob',mode:'100644',content:JSON.stringify({format:'olmez-ics-1',version:snap.version,hashes})});
-                const next=await github('/git/trees','POST',{base_tree:root,tree:edits});
-                const update=await github('/git/commits','POST',{parents:[head],tree:next.sha,message:'V500 · Apple Takvim'});
-                await github('/git/refs/heads/main','PATCH',{sha:update.sha,force:false})
+            let sourceWarning='';
+            try{await syncRepo(source)}catch(e){
+                if(!e.display||!e.display.includes(source))throw e;
+                sourceWarning=' · Özel V500 kopyası için erişim yok';
             }
-            if(active()){retries=0;report(receipt+' · '+rows.length+' kayıt'+(skipped?' · '+skipped+' eksik veya tekrarlı kayıt atlandı':'')+' · '+new Date().toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'}))}
+            if(!active())return;
+            report('Apple Takvim yayını kontrol ediliyor…');
+            await syncRepo(site);
+            if(active()){retries=0;report(receipt+sourceWarning+' · '+rows.length+' kayıt'+(skipped?' · '+skipped+' eksik veya tekrarlı kayıt atlandı':'')+' · '+new Date().toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'}))}
         }catch(e){
             if(active()){
                 report(e.display||'GitHub bağlantısı yenileniyor. Otomatik tekrar denenecek.');
@@ -4928,7 +4956,7 @@ function CalendarConnection(){
     const btn={border:'1px solid var(--p-line-3)',borderRadius:12,minHeight:42,padding:'8px 11px',fontSize:13,color:NAV,background:'#fff',cursor:'pointer'};
     const pair=async()=>{try{tell('');await privateCal.pair(field.current.value);if(field.current)field.current.value=''}catch(e){tell('GitHub kodunu ve tarayıcı ayarını kontrol edin.')}};
     return h('div',{style:{padding:'10px 0 16px'}},
-        !state.paired&&h('div',null,h('p',null,'GitHub kodunu bu cihazda bir kez girin. Kodun kdrolmz.github.io deposunda Contents okuma ve yazma izni olmalı.'),
+        !state.paired&&h('div',null,h('p',null,'GitHub kodunu bu cihazda bir kez girin. Kodun v500 ve kdrolmz.github.io depolarında Contents okuma ve yazma izni olmalı.'),
             h('input',{ref:field,type:'password',autoComplete:'off',spellCheck:false,placeholder:'github_pat_','aria-label':'GitHub takvim kodu',style:{...btn,fontSize:16,width:'100%',margin:'10px 0'}}),
             h('p',{style:{color:SB,fontSize:12,marginBottom:10}},'Yayını açtığınızda tarih, saat, şehir veya havalimanı, araç türü ve geliş uçuş kodu herkese açık olur. Eski sürümler GitHub geçmişinde kalabilir.'),
             h('button',{type:'button',style:{...btn,width:'100%',background:NAV,color:'#fff'},onClick:pair},'Otomatik takvim yayınını aç')),
