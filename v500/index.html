@@ -2,7 +2,7 @@
 <html lang="tr">
 <head>
 <meta charset="UTF-8">
-<meta name="v500-release" content="v500-ics-route-2">
+<meta name="v500-release" content="v500-ics-fast-3">
 <meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow,noarchive">
 <meta name="referrer" content="no-referrer">
@@ -4677,8 +4677,8 @@ const buildAppleCalendarIcs = (transfers, meta) => {
         'X-WR-CALNAME:' + icsEscape(meta.name),
         'X-WR-TIMEZONE:Europe/Istanbul',
         'X-APPLE-CALENDAR-COLOR:' + meta.color,
-        'REFRESH-INTERVAL;VALUE=DURATION:PT5M',
-        'X-PUBLISHED-TTL:PT5M'
+        'REFRESH-INTERVAL;VALUE=DURATION:PT1M',
+        'X-PUBLISHED-TTL:PT1M'
     ];
     rows.forEach(t => {
         const start = parseTransferDateTime(t);
@@ -4848,7 +4848,7 @@ const privateCal=(()=>{
         clearTimeout(timer);
         if(!config)return;
         if(!latest){report('Güncel bulut kayıtları bekleniyor.');return}
-        if(!sending)timer=setTimeout(publish,100);
+        if(!sending)timer=setTimeout(publish,0);
     }
     function stop(message){throw Object.assign(Error(),{display:message})}
     async function publish(){
@@ -4888,13 +4888,13 @@ const privateCal=(()=>{
                         stop('GitHub '+target+' için '+(method==='GET'?'okumayı':'yazmayı')+' reddetti (403).');
                     }
                     if(res.status===404)stop('Bu kod '+target+' deposuna erişemiyor.');
+                    if(res.status===422&&method==='PATCH'&&retries<2)throw Error();
                     if(res.status===422)stop('GitHub güncellemeyi kabul etmedi. Yayınlanan takvim korundu. Şimdi güncelle ile tekrar deneyin.');
                     if(!res.ok)throw Error();
                     return res.json()
                 }
-                const repo=await github('');
+                const [repo,ref]=await Promise.all([github(''),github('/git/ref/heads/main')]);
                 if(repo.full_name!==target||repo.private!==primary||repo.default_branch!=='main')stop('Hedef depo doğrulanamadı. Hiçbir dosya gönderilmedi.');
-                const ref=await github('/git/ref/heads/main');
                 const head=ref.object.sha;
                 const commit=await github('/git/commits/'+head);
                 const root=commit.tree.sha;
@@ -4913,27 +4913,36 @@ const privateCal=(()=>{
                 const edits=[];
                 for(const [i,feed] of feeds.entries()){
                     const path=prefix+feed.m.filename;
-                    if(!before||before.format!=='olmez-ics-2'||before.hashes[i]!==feed.hash||!entries.has(path)){
+                    if(!before||before.format!=='olmez-ics-2'||before.refresh!==1||before.hashes[i]!==feed.hash||!entries.has(path)){
                         if(!feed.content)feed.content=buildAppleCalendarIcs(feed.safe,feed.m);
                         edits.push({path,type:'blob',mode:'100644',content:feed.content});
                     }
                 }
                 if(edits.length){
                     if(before&&before.format==='olmez-ics-2'&&before.version===snap.version&&JSON.stringify(before.hashes)!==JSON.stringify(hashes))stop('Çakışan sürüm bulundu. Güncel takvimi korumak için aktarım durdu.');
-                    edits.push({path:manifest,type:'blob',mode:'100644',content:JSON.stringify({format:'olmez-ics-2',version:snap.version,hashes})});
-                    const next=await github('/git/trees','POST',{base_tree:root,tree:edits});
-                    const update=await github('/git/commits','POST',{parents:[head],tree:next.sha,message:'V500 · Apple Takvim'});
-                    await github('/git/refs/heads/main','PATCH',{sha:update.sha,force:false})
+                    edits.push({path:manifest,type:'blob',mode:'100644',content:JSON.stringify({format:'olmez-ics-2',refresh:1,version:snap.version,hashes})});
+                    return async ()=>{
+                        const next=await github('/git/trees','POST',{base_tree:root,tree:edits});
+                        const update=await github('/git/commits','POST',{parents:[head],tree:next.sha,message:'V500 · Apple Takvim'});
+                        await github('/git/refs/heads/main','PATCH',{sha:update.sha,force:false});
+                    };
                 }
+                return null;
             }
+            // Her iki sürüm doğrulanmadan yazmaya başlama. Eski cihazın daha yeni kaydı silmesini engelle.
             let sourceWarning='';
-            try{await syncRepo(source)}catch(e){
+            const sourceAccess=e=>{
                 if(!e.display||!e.display.includes(source))throw e;
                 sourceWarning=' · Özel V500 kopyası için erişim yok';
-            }
+                return null;
+            };
+            const [saveSource,saveSite]=await Promise.all([syncRepo(source).catch(sourceAccess),syncRepo(site)]);
             if(!active())return;
-            report('Apple Takvim yayını kontrol ediliyor…');
-            await syncRepo(site);
+            if(saveSource||saveSite){
+                report('Takvim güncelleniyor…');
+                const results=await Promise.allSettled([saveSource&&saveSource().catch(sourceAccess),saveSite&&saveSite()]);
+                for(const r of results)if(r.status==='rejected')throw r.reason;
+            }
             if(active()){retries=0;report(receipt+sourceWarning+' · '+rows.length+' kayıt'+(skipped?' · '+skipped+' eksik veya tekrarlı kayıt atlandı':'')+' · '+new Date().toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'}))}
         }catch(e){
             if(active()){
