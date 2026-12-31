@@ -12180,6 +12180,17 @@ function App() {
         return blocks.length ? '\n'+blocks.join('\n\n')+'\n' : '';
     };
     const previewMessage = (text, message) => {
+        const parts = previewPlaces(text, message);
+        if (message?.tp !== 'drv') return parts;
+        return [].concat(parts).flatMap(part => {
+            if (typeof part !== 'string') return part;
+            const match = /^💳 \*(Tahsilat: [^*\n]+)\*$/m.exec(part);
+            if (!match) return part;
+            return [part.slice(0,match.index), '💳 ', React.createElement('strong',
+                {key:'collection',style:{fontWeight:700}},match[1]),part.slice(match.index+match[0].length)];
+        });
+    };
+    const previewPlaces = (text, message) => {
         if (!message || !['drv','cus'].includes(message.tp)) return text;
         const blocks=messagePlaceBlocks(message.t,message.tp==='drv' ? 'tr' : message.lang,message.tp==='drv');
         if (blocks.length<2) return text;
@@ -12217,9 +12228,9 @@ function App() {
         else if (kisi) msg += '\n*MİSAFİR (' + kisi + ' KİŞİ)*\n' + MSG_RULE + '\n';
         const foot = [];
         { const bagTxt = bagLabel(t); if (bagTxt) foot.push('🧳 *Bagaj:* ' + bagTxt); }
-        if (t.paymentToMe) foot.push('💳 *Tahsilat:* Ödeme Alınmayacak.');
-        else if (t.paymentCollect === 'no') foot.push('💳 *Tahsilat:* Yok');
-        else if (t.paymentAmount) foot.push('💳 *Tahsilat:* ' + (piecesText(t) || t.paymentAmount + ' ' + t.paymentCurrency));
+        const collection = t.paymentToMe ? 'Ödeme Alınmayacak.' : t.paymentCollect === 'no' ? 'Yok'
+            : t.paymentAmount ? (piecesText(t) || t.paymentAmount + ' ' + t.paymentCurrency) : '';
+        if (collection) foot.push('💳 *Tahsilat: ' + collection + '*');
         { const uz = uyrukOzeti(t.passengers); if (uz) foot.push('🌍 *Uyruk:* ' + uz); }
         if (t.notes) foot.push('📝 *Operasyon notu:* ' + t.notes);
         if (foot.length) msg += '\n*OPERASYON DETAYI*\n' + MSG_RULE + '\n' + foot.join('\n');
