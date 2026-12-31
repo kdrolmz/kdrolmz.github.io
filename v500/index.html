@@ -291,6 +291,23 @@ body .ko-driver-card .ot-vehicle button small{font-size:10.5px!important;font-we
 .ko-driver-card .ot-vehicle button:focus-visible{outline:2px solid #267a60;outline-offset:2px}
 @media(max-width:369px){.ko-driver-card .ot-vehicle{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
+
+/* Müşteri tahsilatı */
+.ko-pay-tools{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;margin:3px 0 9px;max-width:500px}
+.ko-pay-methods,.ko-pay-flags{display:grid;gap:4px;min-width:0;align-items:stretch}
+.ko-pay-methods{grid-template-columns:repeat(2,minmax(0,1fr));flex:1 0 min(100%,120px);padding:3px;border-radius:12px;background:#edf2f3}
+.ko-pay-flags{grid-template-columns:minmax(0,1fr) minmax(0,1.29fr);flex:1.5 0 min(100%,234px);gap:6px}
+body button.ko-pay-option{display:inline-flex!important;align-items:center;justify-content:center;gap:4px;min-width:0!important;min-height:34px!important;height:auto!important;padding:6px 5px!important;box-sizing:border-box;cursor:pointer;border:1px solid #d6e1e2!important;border-radius:10px!important;background:#fff!important;color:#385258!important;-webkit-text-fill-color:currentColor!important;font:500 12px/1.22 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif!important;letter-spacing:0!important;text-transform:none!important;white-space:normal!important;box-shadow:none!important;transition:background-color .13s ease,border-color .13s ease}
+body button.ko-pay-option[aria-pressed=true]{background:#e6f3ef!important;color:#10534b!important;border-color:#9fc7bc!important}
+body button.ko-pay-option[aria-pressed=true]::before{content:'✓';font-size:11px;line-height:1}
+body .ko-pay-methods button.ko-pay-option{border:0!important;min-height:29px!important;border-radius:9px!important;background:transparent!important}
+body .ko-pay-methods button.ko-pay-option[aria-pressed=true]{background:#103b42!important;color:white!important;box-shadow:0 1px 3px #0a313320!important}
+body .ko-pay-methods button.ko-pay-option::before{content:none!important}
+body button.ko-pay-option:focus-visible{outline:2px solid #397e78;outline-offset:2px}
+.ko-pay-quick{grid-column:1/-1;justify-self:start}
+body .ko-pay-quick button.ko-pay-option{padding-inline:12px!important}
+@media(pointer:coarse){body button.ko-pay-option{min-height:37px!important}body .ko-pay-methods button.ko-pay-option{min-height:31px!important}}
+
 </style>
 <style id="ko-installed-safe-area">
 :root{--sa-l:env(safe-area-inset-left,0px);--sa-r:env(safe-area-inset-right,0px)}
@@ -3134,6 +3151,74 @@ function customerFxFor(row) {
        upperFive(q.amount*q.buy)!==moneyValue(row.customerTRY)) return null;
     return q;
 }
+// İki tahsilatın asılları ve kayıt anındaki alış bilgileri ayrı tutulur.
+// Muhasebeye eskisi gibi tek TL tutarı gider.
+function paymentPieces(t) {
+    const parts=t && t.customerParts;
+    if (!Array.isArray(parts) || parts.length!==2 || t.paymentCurrency!=='TRY' ||
+        !parts.every(p=>p && moneyValue(p.paymentAmount)>0 && moneyValue(p.customerTRY)>0)) return null;
+    const sum=parts.reduce((n,p)=>n+moneyValue(p.customerTRY),0);
+    return Math.abs(sum-moneyValue(t.customerTRY))<0.005 && Math.abs(sum-moneyValue(t.paymentAmount))<0.005 ? parts : null;
+}
+function paymentEditFields(t) {
+    const parts=paymentPieces(t);
+    return parts ? {paymentAmount:parts[0].paymentAmount,paymentCurrency:parts[0].paymentCurrency,
+        secondPay:{paymentAmount:parts[1].paymentAmount,paymentCurrency:parts[1].paymentCurrency}} : {};
+}
+function piecesText(t) {
+    const parts=paymentPieces(t);
+    return parts ? parts.map(p=>paymentAmountFormat.format(moneyValue(p.paymentAmount))+' '+(p.paymentCurrency==='TRY'?'TL':p.paymentCurrency)).join(' + ') : '';
+}
+function mixedFxDetails(t) {
+    const parts=paymentPieces(t);
+    if (!parts) return null;
+    const el=React.createElement;
+    return el('div',{style:{gridColumn:'1 / -1',fontVariantNumeric:'tabular-nums',minWidth:0,margin:'5px 0'}},
+        parts.map((p,i)=>el('div',{key:i},customerFxLine(p,p,true))),
+        el('div',{style:{display:'flex',flexWrap:'wrap',alignItems:'baseline',justifyContent:'space-between',gap:4,
+            fontSize:12.5,color:'#173f43',background:'#edf5f3',padding:'8px 10px',marginTop:6,borderRadius:10}},
+            el('span',null,'Müşteri toplamı'),el('strong',{style:{whiteSpace:'nowrap',fontWeight:600}},paymentAmountFormat.format(t.customerTRY)+' ₺')));
+}
+function payToMeButton(row,patch) {
+    const on=!!row.paymentToMe;
+    return React.createElement('button',{type:'button',className:'ko-pay-option','aria-pressed':on,
+        onClick:()=>patch(on ? {paymentToMe:false} : {paymentToMe:true,paymentCollect:'yes',customerCollected:true})},'Hesap bana geldi');
+}
+function customerPaymentTools(row,patch) {
+    const el=React.createElement;
+    return el('div',{className:'ko-pay-tools'},
+        el('div',{className:'ko-pay-methods',role:'group','aria-label':'Ödeme yöntemi'},
+            PAYMS.map(m=>el('button',{key:m.id,type:'button',className:'ko-pay-option',
+                'aria-pressed':(row.paymentMethod||'cash')===m.id,onClick:()=>patch({paymentMethod:m.id})},m.n))),
+        el('div',{className:'ko-pay-flags'},
+            el('button',{type:'button',className:'ko-pay-option','aria-pressed':!!row.partialFromFirm,
+                'aria-expanded':!!row.partialFromFirm,onClick:()=>patch({partialFromFirm:!row.partialFromFirm})},'Kısmi ödeme'),
+            payToMeButton(row,patch)));
+}
+
+function secondPaymentControl(row,quote,patch) {
+    if (row.paymentCollect==='no' || row.transferType==='takas' || row.isTakas) return null;
+    const el=React.createElement, second=row.secondPay, primary=row.paymentCurrency||'TRY';
+    const btn={border:'none',background:'transparent',fontSize:12.5,fontWeight:500,color:'#156359',
+        WebkitTextFillColor:'#156359',padding:'6px 0',minHeight:33,cursor:'pointer'};
+    const wrap={gridColumn:'1 / -1',minWidth:0,marginBottom:5};
+    if (!second) return el('div',{style:wrap},
+        el('button',{type:'button',style:btn,onClick:()=>patch({paymentAmount:'',paymentCurrency:primary==='TRY'?'USD':'TRY'})},'+ İkinci para birimi'));
+    return el('div',{style:wrap,className:'ko-second-payment'},
+        el('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8}},
+            el('span',{style:{fontSize:12,color:'#405859'}},'İkinci tutar'),
+            el('button',{type:'button',style:btn,onClick:()=>patch(null)},'Kaldır')),
+        el('div',{style:{display:'grid',gridTemplateColumns:'minmax(0,1fr) 82px',gap:6}},
+            el('input',{type:'text',className:'inp',inputMode:'decimal','aria-label':'İkinci tutar',value:second.paymentAmount??'',placeholder:'0',
+                style:{minWidth:0,width:'100%',fontSize:16},onChange:e=>patch({...second,paymentAmount:e.target.value})}),
+            el('select',{className:'inp','aria-label':'İkinci para birimi',value:second.paymentCurrency,
+                style:{width:'100%',padding:'6px 8px',minWidth:0,fontSize:14},onChange:e=>patch({...second,paymentCurrency:e.target.value})},
+                ['TRY',...fxCodes].map(code=>el('option',{key:code,value:code,disabled:code===primary},code==='TRY'?'TL':code)))),
+        quote.issue || quote.missing ? el('div',{style:{fontSize:12,color:'#8c5217',marginTop:6}},
+            quote.issue || quote.missing+' alış kuru bekleniyor') : mixedFxDetails(quote.fields));
+}
+
+
 function customerFxLine(row,fields,stored=false) {
     if(!row || row.paymentCollect==='no' || !fxCodes.includes(row.paymentCurrency) ||
        moneyValue(row.paymentAmount)<=0) return null;
@@ -3847,7 +3932,7 @@ const recordVersionToken = row => {
         r.id, r.updatedAt, r.clientUpdatedAt, r.createdAt,
         r.date, r.time, r.status, r.workflowStage, r.transferType, r.givenBy, r.assignedTo, r.altAcenta,
         r.pickup, r.dropoff, r.plate, r.driverName, r.driverPhone, r.notes,
-        r.paymentAmount, r.paymentCurrency, r.customerTRY, r.driverPayment, r.altAcentaUcreti, r.brokerFirm, r.brokerFee, r.tourCommission, r.tourCommissionShop,
+        ...(r.customerParts?[JSON.stringify(r.customerParts)]:[]), r.paymentAmount, r.paymentCurrency, r.customerTRY, r.driverPayment, r.altAcentaUcreti, r.brokerFirm, r.brokerFee, r.tourCommission, r.tourCommissionShop,
         r.tourCommissionMode, r.tourCommissionCollector, r.tourCommissionGiver,
         r.closed ? 1 : 0, r.settled ? 1 : 0, r.companyCollected ? 1 : 0,
         r.customerCollected ? 1 : 0, r.vehiclePaid ? 1 : 0,
@@ -3903,7 +3988,8 @@ const needsVehiclePayment = t => moneyValue(t && t.driverPayment) > 0;
 const isVehiclePaid = t => !!(t && t.vehiclePaid);
 const getVehiclePaymentState = t => needsVehiclePayment(t) ? (isVehiclePaid(t) ? 'paid' : 'unpaid') : 'none';
 const normalizeTransfer = t => {
-    const fixed = repairKnownPlate(t || {});
+    const {secondPay,returnSecondPay,...storedTransfer}=t||{};
+    const fixed = repairKnownPlate(storedTransfer);
     const companyCollected = !!(fixed && (fixed.companyCollected || fixed.settled));
     const kdvRate = transferKdvRate(fixed);
     const kdvFallbackBase = kdvRate > 0 ? transferFirmBaseForKdv(fixed).base : 0;
@@ -5280,7 +5366,8 @@ function accountKdvInfoForRow(t) {
     };
 }
 function accountUsdRateForRow(t) {
-    const quote=customerFxFor(t);
+    const mixed=paymentPieces(t);
+    const quote=mixed ? mixed.map(customerFxFor).find(q=>q && q.code==='USD') : customerFxFor(t);
     if (quote && quote.code==='USD' && t.kaynak!=='broker' && t.kaynak!=='manual' && t.kaynak!=='odelo' && !transferNoCustomerPayment(t)) return quote.buy;
     const pairs = [];
     const addUsdPair = (raw, currency, tl) => {
@@ -5356,7 +5443,7 @@ function accountRawUsdNet(t) {
     return moneyValue(t && t.netOl) < 0 ? -collected : collected;
 }
 function accountRowUsdAmount(t) {
-    if (t && t.kaynak === 'broker') { const rate=accountUsdRateForRow(t); return rate>0 ? moneyValue(t.netOl)/rate : 0; }
+    if (t && (t.kaynak === 'broker' || paymentPieces(t))) { const rate=accountUsdRateForRow(t); return rate>0 ? moneyValue(t.netOl)/rate : 0; }
     const rawUsdNet = accountRawUsdNet(t);
     if (rawUsdNet !== null) {
         const kdv = accountKdvInfoForRow(t);
@@ -5380,6 +5467,7 @@ function accountUsdSummary(liste) {
     return { al, ver, net: al - ver };
 }
 function accountRowUsdTlEquivalent(t) {
+    if(paymentPieces(t)) return Math.abs(moneyValue(t.netOl));
     const usd = Math.abs(accountRowUsdAmount(t));
     if (usd === 0) return 0;
     if (usd > 0 && (accountRawUsdCollection(t) > 0 || accountRawUsdVehicleCost(t) > 0))
@@ -7407,7 +7495,7 @@ function HesapTab({ T, sT, agencies, tip, setTab, setExpandedT, setFlt, setSelec
                 const meta = accountAdjustmentTypeMeta(t.adjustmentType);
                 return '○ ' + (i + 1) + '. ' + dt + ' ' + (t.time || '') + '\n   ' + meta.label + ': ' + (moneyValue(t.netOl) >= 0 ? '+' : '−') + fr(t.netOl) + '₺\n   Not: ' + (t.notes || '—');
             }
-            const odeme = t.paymentToMe ? ('Hesap bana geldi' + (t.paymentAmount ? ': ' + t.paymentAmount + ' ' + t.paymentCurrency : '')) : (t.paymentCollect === 'no' ? '—' : (t.paymentAmount ? t.paymentAmount + ' ' + t.paymentCurrency : '—'));
+            const odeme = piecesText(t) ? (t.paymentToMe?'Hesap bana geldi · ':'') + piecesText(t) : t.paymentToMe ? ('Hesap bana geldi' + (t.paymentAmount ? ': ' + t.paymentAmount + ' ' + t.paymentCurrency : '')) : (t.paymentCollect === 'no' ? '—' : (t.paymentAmount ? t.paymentAmount + ' ' + t.paymentCurrency : '—'));
             const hd = tourCommissionTotal(t);
             const hdPay = tourCommissionShare(t);
             const hdLine = hd > 0 ? ('\n   🪙 Tur komisyonu: ' + fr(hd) + '₺ (pay ' + fr(hdPay) + '₺ / ' + fr(hdPay) + '₺)' + ((t.tourCommissionShop || '').trim() ? ' (' + t.tourCommissionShop + ')' : '')) : '';
@@ -7992,7 +8080,7 @@ function HesapTab({ T, sT, agencies, tip, setTab, setExpandedT, setFlt, setSelec
         const kar = transferNetAmount({ ...detayT });
         const pos = detayT.netOl >= 0;
         const detayKdv = accountKdvInfoForRow(detayT);
-        const odeme = detayT.paymentToMe
+        const odeme = piecesText(detayT) ? (detayT.paymentToMe?'Hesap bana geldi · ':'') + piecesText(detayT) : detayT.paymentToMe
             ? ('Hesap bana geldi' + (detayT.paymentAmount ? ': ' + detayT.paymentAmount + ' ' + (detayT.paymentCurrency || 'TRY') : ''))
             : (detayT.paymentCollect === 'no'
                 ? (moneyValue(detayT.noCollectAmount) > 0
@@ -8151,7 +8239,7 @@ function HesapTab({ T, sT, agencies, tip, setTab, setExpandedT, setFlt, setSelec
         const fee = hesapDriverAmount(t);
         const foreign = (raw,code) => !special && code && code !== 'TRY' && moneyValue(raw)>0
             ? tlFormat.format(moneyValue(raw)) + ' ' + code : '';
-        const collected = !special && !transferNoCustomerPayment(t) && foreign(t.paymentAmount,t.paymentCurrency);
+        const collected = !special && !transferNoCustomerPayment(t) && (paymentPieces(t) ? piecesText(t).split(' + ').map((part,i)=>el('span',{key:i,style:{display:'block'}},(i?'+ ':'')+part)) : foreign(t.paymentAmount,t.paymentCurrency));
         const cost = alt ? foreign(t.altAcentaRaw,t.altAcentaCurrency) : foreign(t.driverPaymentRaw,t.driverPaymentCurrency);
         const split = customTourCommission(t);
         const share = alt && split ? split.receivable : tourCommissionShare(t);
@@ -10898,7 +10986,7 @@ function App() {
                 const retDraft = { ...t, id: retId, editRootId: retId, date: retDate, time: rt,
                     pickup: t.dropoff, dropoff: t.pickup, transferType: retType,
                     givenBy: rGiven, assignedTo: rAssigned, altAcenta: rAlt,
-                    paymentAmount: rAmt, paymentCurrency: rCur, customerTRY: rCustomerTRY, customerFx:restored.fields.customerFx || null,
+                    customerParts:null, paymentAmount: rAmt, paymentCurrency: rCur, customerTRY: rCustomerTRY, customerFx:restored.fields.customerFx || null,
                     driverPayment: rDrvTRY, driverPaymentRaw: rDrvRaw, driverPaymentCurrency: rDrvCur,
                     profit: olmezKar({ ...t, givenBy: rGiven, assignedTo: rAssigned, altAcenta: rAlt, paymentAmount: rAmt, paymentCurrency: rCur, customerTRY: rCustomerTRY, driverPayment: rDrvTRY }),
                     tripMode: 'single', isReturn: false, hasReturn: false, isReturnLeg: true, isRecurring: false, endDate: '',
@@ -11013,7 +11101,7 @@ function App() {
     };
     const toTRYr = (a,c) => !c || c==='TRY' ? moneyValue(a) : upperFive(toTRY(a,c));
     // Eski işlemlerin TL karşılığını koru. Yalnız tutar veya para birimi değişirse yeniden çevir.
-    const quoteFields = (row,old,quick=false) => {
+    const quoteSingle = (row,old,quick=false) => {
         const fields={};
         let missing='';
         const convert=(raw,cur,tl) => {
@@ -11048,6 +11136,35 @@ function App() {
         if(row.paymentCollect==='no' && moneyValue(row.noCollectAmount)>0 && row.noCollectCurrency && row.noCollectCurrency!=='TRY' && !usableQuote(rates,row.noCollectCurrency)) missing=row.noCollectCurrency;
         return {fields,missing};
     };
+    const quoteFields = (row,old,quick=false) => {
+        const saved=paymentPieces(old);
+        const firstOld=saved ? {...old,...saved[0]} : old;
+        const first=quoteSingle(row,firstOld,quick);
+        const extra=row.paymentCollect!=='no' && !row.isTakas && row.transferType!=='takas' && row.secondPay;
+        if (!extra) {
+            if (saved || row.customerParts) first.fields.customerParts=null;
+            return first;
+        }
+        const a=row.paymentCurrency || 'TRY', b=extra.paymentCurrency;
+        const reject=issue=>({fields:{...first.fields,paymentAmount:'',paymentCurrency:'TRY',customerTRY:0,customerParts:null,customerFx:null},missing:'',issue});
+        if (!['TRY',...fxCodes].includes(a) || !['TRY',...fxCodes].includes(b) || a===b)
+            return reject('İki farklı para birimi seçin.');
+        const valid=x=>/^(?:\d+|\d{1,3}(?:\.\d{3})+|\d{1,3}(?:,\d{3})+)(?:[.,]\d{1,2})?$/.test(String(x??'').trim()) &&
+            moneyValue(x)>0 && Number.isSafeInteger(Math.round(moneyValue(x)*100));
+        if (!valid(row.paymentAmount) || !valid(extra.paymentAmount))
+            return reject('İki tutarı da sıfırdan büyük girin.');
+        const other=quoteSingle(extra,saved && saved[1]);
+        if (first.missing || other.missing) return {...reject(''),missing:first.missing||other.missing};
+        const pack=(p,f)=>({paymentAmount:String(p.paymentAmount).trim(),paymentCurrency:p.paymentCurrency||'TRY',
+            customerTRY:moneyValue(f.customerTRY),customerFx:f.customerFx||null});
+        const parts=[pack(row,first.fields),pack(extra,other.fields)];
+        const cents=parts.reduce((sum,p)=>sum+Math.round(p.customerTRY*100),0);
+        if(!Number.isSafeInteger(cents) || parts.some(p=>p.customerTRY<=0)) return reject('Ödeme tutarlarını kontrol edin.');
+        const total=cents/100;
+        return {missing:'',fields:{...first.fields,customerParts:parts,customerFx:null,
+            paymentAmount:String(total),paymentCurrency:'TRY',customerTRY:total}};
+    };
+
     const warnQuote = code => { tip(code+' alış kuru güncel değil. Kuru yenileyin veya TL girin.'); refreshRates({silent:true}); };
     const setDriverFee = (rawAmount, currency) => {
         const cur = currency || form.driverPaymentCurrency || 'TRY';
@@ -11502,6 +11619,10 @@ function App() {
         setDeletedDriverContacts(p => [...new Set([...(p || []).filter(x => contactDirectoryKey(x) !== nextKey), ...(oldKey !== nextKey ? [oldKey] : [])])]);
     };
     const cpTxt = txt => { copyText(txt); tip('Kopyalandı!'); };
+    const returnPaymentRow = f => ({
+        paymentAmount:f.returnPaymentAmount,paymentCurrency:f.returnPaymentCurrency,secondPay:f.returnSecondPay,
+        driverPaymentRaw:f.returnDriverPayment,driverPaymentCurrency:f.returnDriverPaymentCurrency
+    });
     const submit = () => {
         if (submitBusyRef.current) return;
         submitBusyRef.current = true;
@@ -11572,10 +11693,11 @@ function App() {
         const prev = editId ? T.find(x => x.id === editId) : null;
         const quoted = quoteFields(form,prev);
         const oldLeg = wantsReturnTransfer && editId ? T.find(x=>x.isReturnLeg && !x.isKarsilikli && String(x.linkedTransferId)===String(editId)) : null;
-        const returnQuote = wantsReturnTransfer ? quoteFields({
-            paymentAmount:form.returnPaymentAmount,paymentCurrency:form.returnPaymentCurrency,
-            driverPaymentRaw:form.returnDriverPayment,driverPaymentCurrency:form.returnDriverPaymentCurrency
-        },oldLeg) : {fields:{}};
+        const returnQuote = wantsReturnTransfer ? quoteFields(returnPaymentRow(form),oldLeg) : {fields:{}};
+        if(quoted.issue || returnQuote.issue){
+            releaseSubmitLock(); setWizStep(quoted.issue?3:1);
+            tip(quoted.issue || 'Dönüş · '+returnQuote.issue); return;
+        }
         const missingCode = quoted.missing || returnQuote.missing;
         if (missingCode) {releaseSubmitLock();warnQuote(missingCode);return;}
         const cTRY=moneyValue(quoted.fields.customerTRY);
@@ -11586,14 +11708,14 @@ function App() {
         const returnAltAcenta = contactDisplayName(form.returnAltAcenta || '');
         const buildReturnTransfer = (outBase, retId, dateValue, linkedId) => {
             const retHasAmount = String(form.returnPaymentAmount != null ? form.returnPaymentAmount : '').trim() !== '';
-            const retAmount = retHasAmount ? form.returnPaymentAmount : '';
-            const retCurrency = retHasAmount ? (form.returnPaymentCurrency || 'TRY') : (outBase.paymentCurrency || 'TRY');
+            const retAmount = returnQuote.fields.paymentAmount ?? (retHasAmount ? form.returnPaymentAmount : '');
+            const retCurrency = returnQuote.fields.paymentCurrency || (retHasAmount ? (form.returnPaymentCurrency || 'TRY') : (outBase.paymentCurrency || 'TRY'));
             const retCustomerTRY = retHasAmount ? moneyValue(returnQuote.fields.customerTRY) : 0;
             const retHasDriver = String(form.returnDriverPayment != null ? form.returnDriverPayment : '').trim() !== '';
             const retDriverCur = retHasDriver ? (form.returnDriverPaymentCurrency || 'TRY') : 'TRY';
             const retDriverRaw = retHasDriver ? form.returnDriverPayment : '';
             const retDriverTRY = retHasDriver ? (retDriverCur === 'TRY' ? form.returnDriverPayment : moneyValue(returnQuote.fields.driverPayment)) : '';
-            const retProfitBase = { ...outBase, brokerFirm: '', brokerFee: '', givenBy: returnGivenBy, assignedTo: returnAssignedTo, altAcenta: returnAltAcenta, paymentAmount: retAmount, paymentCurrency: retCurrency, customerTRY: retCustomerTRY, driverPayment: retDriverTRY };
+            const retProfitBase = { ...outBase, brokerFirm: '', brokerFee: '', givenBy: returnGivenBy, assignedTo: returnAssignedTo, altAcenta: returnAltAcenta, paymentAmount: retAmount, paymentCurrency: retCurrency, customerTRY: retCustomerTRY, customerParts:returnQuote.fields.customerParts || null, driverPayment: retDriverTRY };
             const retKdvFields = buildKdvFields(retProfitBase);
             return ({
             ...outBase,
@@ -11613,7 +11735,7 @@ function App() {
             altAcentaCurrency: returnAltAcenta ? outBase.altAcentaCurrency : 'TRY',
             paymentAmount: retAmount,
             paymentCurrency: retCurrency,
-            customerTRY: retCustomerTRY, customerFx:returnQuote.fields.customerFx || null,
+            customerParts:returnQuote.fields.customerParts || null, customerTRY: retCustomerTRY, customerFx:returnQuote.fields.customerFx || null,
             driverPayment: retDriverTRY,
             driverPaymentRaw: retDriverRaw,
             driverPaymentCurrency: retDriverCur,
@@ -11662,7 +11784,7 @@ function App() {
                     // Sadece dönüş formundaki alanlar değişir; kaptan, notlar, tahsilat ve bağımsız detaylar korunur.
                     const updatedReturn = { ...oldReturn };
                     ['date', 'time', 'pickup', 'dropoff', 'transferType', 'givenBy', 'assignedTo', 'altAcenta',
-                     'paymentAmount', 'paymentCurrency', 'customerTRY', 'customerFx', 'driverPayment', 'driverPaymentRaw', 'driverPaymentCurrency'].forEach(k => { updatedReturn[k] = built[k]; });
+                     'paymentAmount', 'paymentCurrency', 'customerTRY', 'customerFx', 'customerParts', 'driverPayment', 'driverPaymentRaw', 'driverPaymentCurrency'].forEach(k => { updatedReturn[k] = built[k]; });
                     returnCard = normalizeTransfer({ ...updatedReturn, profit: olmezKar(updatedReturn), ...buildKdvFields(updatedReturn), updatedAt: nowIso, clientUpdatedAt: nowIso });
                 } else returnCard = normalizeTransfer(built);
                 baseFixed = { ...base, tripMode: 'single', hasReturn: false, isReturn: false, isRecurring: false,
@@ -11762,7 +11884,7 @@ function App() {
     const openQuickEditT = t => {
         if (!t || !t.id) return;
         const src = T.find(x => x.id === t.id) || t;
-        const n = normalizeTransfer(src);
+        const n = {...normalizeTransfer(src),...paymentEditFields(src)};
         const passengers = ensureQuickPassengers(n);
         const draft = {
             ...BF,
@@ -11777,18 +11899,19 @@ function App() {
     const openFullEditT = t => {
         if (!t || !t.id) return;
         const src = T.find(x => x.id === t.id) || t;
-        const n = normalizeTransfer(src);
+        const n = {...normalizeTransfer(src),...paymentEditFields(src)};
         const passengers = ensureQuickPassengers(n);
         setQuickEditT(null);
         setAgIn(false);
         setNewAg('');
         const linkedReturn = !n.isKarsilikli && !n.isReturnLeg ? (T || []).find(x => x && x.isReturnLeg && !x.isKarsilikli && String(x.linkedTransferId || '') === String(n.id)) : null;
+        const legInput=linkedReturn && {...linkedReturn,...paymentEditFields(linkedReturn)};
         const returnForm = linkedReturn ? {
             tripMode: linkedReturn.date === n.date ? 'sameday' : 'roundtrip',
             hasReturn: linkedReturn.date !== n.date, isReturn: linkedReturn.date === n.date,
             returnDate: linkedReturn.date, returnTime: linkedReturn.time,
             returnGivenBy: linkedReturn.givenBy || '', returnAssignedTo: linkedReturn.assignedTo || '', returnAltAcenta: linkedReturn.altAcenta || '',
-            returnPaymentAmount: linkedReturn.paymentAmount ?? '', returnPaymentCurrency: linkedReturn.paymentCurrency || 'TRY',
+            returnPaymentAmount: legInput.paymentAmount ?? '', returnPaymentCurrency: legInput.paymentCurrency || 'TRY', returnSecondPay:legInput.secondPay || null,
             returnDriverPayment: linkedReturn.driverPaymentRaw !== '' && linkedReturn.driverPaymentRaw != null ? linkedReturn.driverPaymentRaw : (linkedReturn.driverPayment ?? ''),
             returnDriverPaymentCurrency: linkedReturn.driverPaymentCurrency || 'TRY'
         } : {};
@@ -11851,6 +11974,7 @@ function App() {
         if (!draft || !draft.id) return;
         const prev = T.find(x => x.id === draft.id) || {};
         const quoted=quoteFields(draft,prev,true);
+        if (quoted.issue) {tip(quoted.issue);return;}
         if (quoted.missing) {warnQuote(quoted.missing);return;}
         const cTRY=moneyValue(quoted.fields.customerTRY);
         const companyCollected = !!(draft.companyCollected || draft.settled);
@@ -12095,7 +12219,7 @@ function App() {
         { const bagTxt = bagLabel(t); if (bagTxt) foot.push('🧳 *Bagaj:* ' + bagTxt); }
         if (t.paymentToMe) foot.push('💳 *Tahsilat:* Ödeme Alınmayacak.');
         else if (t.paymentCollect === 'no') foot.push('💳 *Tahsilat:* Yok');
-        else if (t.paymentAmount) foot.push('💳 *Tahsilat:* ' + t.paymentAmount + ' ' + t.paymentCurrency);
+        else if (t.paymentAmount) foot.push('💳 *Tahsilat:* ' + (piecesText(t) || t.paymentAmount + ' ' + t.paymentCurrency));
         { const uz = uyrukOzeti(t.passengers); if (uz) foot.push('🌍 *Uyruk:* ' + uz); }
         if (t.notes) foot.push('📝 *Operasyon notu:* ' + t.notes);
         if (foot.length) msg += '\n*OPERASYON DETAYI*\n' + MSG_RULE + '\n' + foot.join('\n');
@@ -12259,9 +12383,9 @@ function App() {
         const pax = passengers[0] || {};
         const quickQuote=quoteFields(q,T.find(x=>x.id===q.id),true);
         const cTRY = moneyValue(quickQuote.fields.customerTRY);
-        const previewNet = upperFive(formPreviewAmounts({ ...q, customerTRY: cTRY, totalTRY: cTRY }).olmezNet);
+        const previewNet = upperFive(formPreviewAmounts({ ...q, ...(q.secondPay ? quickQuote.fields : {}), customerTRY: cTRY, totalTRY: cTRY }).olmezNet);
         const quickKdvRate = q.kdvEnabled ? (normalizeKdvRate(q.kdvRate) || 20) : 0;
-        const quickKdvBase = quickKdvRate > 0 ? Math.round(transferFirmBaseForKdv({ ...q, customerTRY: cTRY, totalTRY: cTRY, kdvEnabled: q.kdvEnabled, kdvRate: quickKdvRate }).base) : 0;
+        const quickKdvBase = quickKdvRate > 0 ? Math.round(transferFirmBaseForKdv({ ...q, ...(q.secondPay ? quickQuote.fields : {}), customerTRY: cTRY, totalTRY: cTRY, kdvEnabled: q.kdvEnabled, kdvRate: quickKdvRate }).base) : 0;
         const quickKdvAmount = quickKdvRate > 0 ? calcKdvAmountForBase(quickKdvBase, quickKdvRate) : 0;
         const quickKdvTotal = quickKdvBase + quickKdvAmount;
         const quickShowOlmezNet = hasOlmezturSide(q) && !isPlate16Transfer(q);
@@ -12367,30 +12491,10 @@ function App() {
                     field('Müşteri Tutarı', React.createElement("div", { style: { display: 'grid', gridTemplateColumns: '1fr 76px', gap: 6 } },
                         input({ type: 'text', inputMode: 'decimal', value: q.paymentAmount ?? '', onChange: e => quickSet({ paymentAmount: e.target.value }), placeholder: '0' }),
                         select({ value: q.paymentCurrency || 'TRY', onChange: e => quickSet({ paymentCurrency: e.target.value }) }, [['TRY', 'TRY'], ['USD', 'USD'], ['EUR', 'EUR'], ['KWD', 'KWD']]),
-                        customerFxLine(q,quickQuote.fields)
+                        !q.secondPay && customerFxLine(q,quickQuote.fields)
                     ), true),
-                    field('Hesap bana geldi', React.createElement("button", {
-                        type: "button",
-                        onClick: () => {
-                            const next = !q.paymentToMe;
-                            quickSet(next
-                                ? { paymentToMe: true, paymentCollect: 'yes', customerCollected: true }
-                                : { paymentToMe: false });
-                        },
-                        className: "ko-payment-to-me-toggle " + (q.paymentToMe ? "is-on" : "is-off"),
-                        style: {
-                            width: '100%',
-                            minHeight: 43,
-                            borderRadius: 12,
-                            border: '1.2px solid ' + (q.paymentToMe ? 'rgba(60,60,67,.58)' : 'rgba(60,60,67,.18)'),
-                            background: q.paymentToMe ? 'linear-gradient(145deg,rgba(230,242,237,.96),rgba(255,255,255,.86))' : 'linear-gradient(145deg,rgba(255,255,255,.96),rgba(255,255,255,.80))',
-                            color: q.paymentToMe ? G : TX,
-                            fontSize: 12,
-                            fontWeight: 470,
-                            cursor: 'pointer',
-                            boxShadow: q.paymentToMe ? '0 6px 16px rgba(60,60,67,.10),inset 0 1px 0 rgba(255,255,255,.92)' : 'inset 0 1px 0 rgba(255,255,255,.92)'
-                        }
-                    }, q.paymentToMe ? "✓ Hesap / ödeme bana geldi" : "Hesap bana geldiyse tıkla"), true),
+                    secondPaymentControl(q,quickQuote,secondPay=>quickSet({secondPay})),
+                    React.createElement('div',{className:'ko-pay-quick'},payToMeButton(q,quickSet)),
                     field('Araç Ödemesi', input({ type: 'text', inputMode: 'decimal', defaultValue: q.driverPayment || '', onBlur: e => quickSet({ driverPayment: e.target.value }), placeholder: '0' })),
                     field('Alt Acenta Ücreti', input({ type: 'text', inputMode: 'decimal', defaultValue: q.altAcentaUcreti || '', onBlur: e => quickSet({ altAcentaUcreti: e.target.value }), placeholder: '0' })),
                     field('KDV', React.createElement("div", { style: { background: q.kdvEnabled ? 'var(--p-tint-3)' : INP, border: '1px solid ' + (q.kdvEnabled ? 'var(--p-line-3)' : BOR), borderRadius: 12, padding: 9 } },
@@ -12697,7 +12801,7 @@ function App() {
         const custAmtNum = transferCustomerTRYValue(t);
         const payCurrency = t.paymentCurrency || 'TRY';
         const custAmtRawTxt = t.paymentAmount ? (payCurrency === 'TRY' ? cardLira(t.paymentAmount)+' ₺' : moneyValue(t.paymentAmount).toLocaleString('tr-TR') + ' ' + payCurrency) : '—';
-        const payCollectTxt = t.paymentToMe ? (t.paymentAmount ? custAmtRawTxt : 'Hesap bana geldi') : (t.paymentCollect === 'no' ? 'Ödeme yok' : (t.paymentAmount ? custAmtRawTxt : '—'));
+        const payCollectTxt = piecesText(t) || (t.paymentToMe ? (t.paymentAmount ? custAmtRawTxt : 'Hesap bana geldi') : (t.paymentCollect === 'no' ? 'Ödeme yok' : (t.paymentAmount ? custAmtRawTxt : '—')));
         const isOpen = !!expandedT[t.id];
         const gvn = partyLabel(t.givenBy) || '—';
         const asg = partyLabel(t.assignedTo) || '—';
@@ -12829,7 +12933,7 @@ function App() {
                     React.createElement("div", { style: { background: 'var(--p-white)', borderRadius: 9, padding: '8px 10px', border: '1px solid var(--p-line-3)' } },
                         React.createElement("div", { style: { fontSize: 10.5, color: SB, fontWeight: 470, letterSpacing: .5, textTransform: 'none' } }, '💰 Müşteri Ücreti'),
                         React.createElement("div", { style: { fontSize: 12, fontWeight: 470, color: TX, marginTop: 2, fontVariantNumeric: 'tabular-nums' } }, payCollectTxt),
-                        customerFxLine(t,t,true)
+                        paymentPieces(t) ? mixedFxDetails(t) : customerFxLine(t,t,true)
                     ),
                     kdvInfo.enabled && React.createElement("div", { style: { gridColumn: '1 / -1', background: 'var(--p-tint-3)', borderRadius: 9, padding: '8px 10px', border: '1px solid var(--p-line-3)' } },
                         React.createElement("div", { style: { fontSize: 10.5, color: SB, fontWeight: 470, letterSpacing: .5, textTransform: 'uppercase' } }, 'KDV %' + kdvInfo.rate),
@@ -13309,6 +13413,8 @@ function App() {
         return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'tr'));
 	    }, [drivers]);
     const renderReturnPartyFields = () => {
+        const leg=returnPaymentRow(form);
+        const prevLeg=editId && T.find(x=>x.isReturnLeg && !x.isKarsilikli && String(x.linkedTransferId)===String(editId));
         const returnGivenValue = form.returnGivenBy || form.givenBy || '';
         const returnAssignedValue = form.returnAssignedTo || form.assignedTo || '';
         return React.createElement("div", { style: { marginTop: 8, display: 'grid', gridTemplateColumns: '1fr', gap: 8 } },
@@ -13329,7 +13435,7 @@ function App() {
             React.createElement("div", { style: { display: 'grid', gridTemplateColumns: '1fr 96px', gap: 8 } },
                 React.createElement("div", null,
                     React.createElement("span", { className: "lbl" }, "Dönüş Tutarı (boş = 0)"),
-                    React.createElement("input", { type: "number", inputMode: "decimal", value: form.returnPaymentAmount || '', onChange: e => sf({ returnPaymentAmount: e.target.value }), placeholder: "0", className: "inp" })
+                    React.createElement("input", { type: "text", inputMode: "decimal", value: form.returnPaymentAmount || '', onChange: e => sf({ returnPaymentAmount: e.target.value }), placeholder: "0", className: "inp" })
                 ),
                 React.createElement("div", null,
                     React.createElement("span", { className: "lbl" }, "Döviz"),
@@ -13340,6 +13446,7 @@ function App() {
                         React.createElement("option", { value: "KWD" }, "KWD"))
                 )
             ),
+            secondPaymentControl(leg,quoteFields(leg,prevLeg),returnSecondPay=>sf({returnSecondPay})),
             React.createElement("div", { style: { display: 'grid', gridTemplateColumns: '1fr 96px', gap: 8 } },
                 React.createElement("div", null,
                     React.createElement("span", { className: "lbl" }, "Dönüş Araç Ücreti (boş = 0)"),
@@ -14862,17 +14969,7 @@ function App() {
 	                wizStep === 3 && React.createElement("div", { className: "card ko-payment-card" },
                     React.createElement("div", { style: { display: 'flex', gap: 6, marginBottom: 8 } }, [['yes', '✅ Müşteri Öder'], ['no', '❌ Ödemez']].map(([v, l]) => (React.createElement("button", { key: v, className: "lg-choice" + (form.paymentCollect === v ? " is-active ko-selected-gold" : ""), onClick: () => sf(v === 'no' ? { paymentCollect: v, paymentToMe: false, customerCollected: false } : { paymentCollect: v }), style: { flex: 1, padding: '10px 4px', borderRadius: 10, border: '1.5px solid ' + (form.paymentCollect === v ? NAV : BOR), background: form.paymentCollect === v ? NAV : INP, color: form.paymentCollect === v ? 'var(--p-white)' : SB, fontWeight: 470, cursor: 'pointer', fontSize: '13px' } }, l)))),
                   form.paymentCollect === 'yes' && (React.createElement("div", null,
-                       React.createElement("div", { style: { marginBottom: '10px' } },
-                            React.createElement("button", { 
-                                className: "lg-choice" + (form.paymentToMe ? " is-active ko-selected-gold" : ""),
-                                onClick: () => {
-                                    const next = !form.paymentToMe;
-                                    sf(next ? { paymentToMe: true, paymentCollect: 'yes', customerCollected: true } : { paymentToMe: false });
-                                }, 
-                                style: { width: '100%', padding: '12px', borderRadius: '10px', border: '1.5px solid ' + (form.paymentToMe ? 'var(--p-ink)' : 'var(--p-line-3)'), background: form.paymentToMe ? 'var(--p-tint-2)' : 'var(--p-tint-3)', color: form.paymentToMe ? 'var(--p-ink)' : 'var(--p-ink-3)', fontWeight: 'bold', fontSize: '13px', cursor: 'pointer' } 
-                            }, form.paymentToMe ? "✓ HESAP / ÖDEME BANA GELDİ" : "Hesap bana geldiyse tıkla"),
-                            form.paymentToMe && React.createElement("div", { style: { fontSize: '10px', color: 'var(--p-ink)', marginTop: '5px', textAlign: 'center', fontWeight: 'bold' } }, "Hesap Düzenlendi: Alt acenteye sadece araç ücreti (-borç) yazılacak.")
-                        ),                        React.createElement("div", { style: { display: 'flex', gap: 6, marginBottom: 7 } },
+                        React.createElement("div", { style: { display: 'flex', gap: 6, marginBottom: 7 } },
                             React.createElement("div", { style: { flex: 1 } },
                                 React.createElement("span", { className: "lbl" }, "Tutar"),
                                 React.createElement("input", { type: "text", inputMode: "decimal", value: form.paymentAmount, onChange: e => sf({ paymentAmount: e.target.value }), placeholder: "0", className: "inp" })),
@@ -14883,13 +14980,10 @@ function App() {
                                     React.createElement("option", { value: "USD" }, "$ USD"),
                                     React.createElement("option", { value: "EUR" }, "\u20AC EUR"),
                                     React.createElement("option", { value: "KWD" }, "KD KWD")))),
-                        customerFxLine(form,previewQuote.fields),
-                        React.createElement("div", { style: { marginBottom: 8 } },
-                            React.createElement("button", {
-                                className: "lg-choice" + (form.partialFromFirm ? " is-active ko-selected-gold" : ""),
-                                onClick: () => sf({ partialFromFirm: !form.partialFromFirm }),
-                                style: { width: '100%', padding: '10px', borderRadius: 10, border: '1.5px solid ' + (form.partialFromFirm ? NAV : BOR), background: form.partialFromFirm ? NAV : INP, color: form.partialFromFirm ? 'var(--p-white)' : SB, fontWeight: 470, fontSize: '12.5px', cursor: 'pointer' }
-                            }, form.partialFromFirm ? "\u2713 Kalan\u0131 i\u015f verenden al (k\u0131smi)" : "K\u0131smi: kalan\u0131 i\u015f verenden al"),
+                        !form.secondPay && customerFxLine(form,previewQuote.fields),
+                        secondPaymentControl(form,previewQuote,secondPay=>sf({secondPay})),
+                        customerPaymentTools(form,sf),
+                        form.paymentToMe && form.altAcenta && React.createElement('div',{style:{fontSize:11,lineHeight:1.4,color:SB,marginBottom:7}},'Alt acentaya yalnızca araç ücreti borç yazılır.'),
                             form.partialFromFirm && React.createElement("div", { style: { marginTop: 7 } },
                                 React.createElement("div", { style: { fontSize: 10.5, color: SB, marginBottom: 6, lineHeight: 1.4 } }, "Yukar\u0131daki tutar m\u00fc\u015fterinin \u00f6dedi\u011fi k\u0131s\u0131md\u0131r. Kalan\u0131 i\u015f veren firmadan tahsil edilir; firma alaca\u011f\u0131na eklenir."),
                                 React.createElement("div", { style: { display: 'flex', gap: 6 } },
@@ -14906,10 +15000,7 @@ function App() {
                                 form.remainingAmount && form.remainingCurrency !== 'TRY' && React.createElement("div", { style: { fontSize: 11, color: SB, marginTop: 6 } },
                                     "\u2248 ",
                                     cardLira(toTRY(form.remainingAmount, form.remainingCurrency, form.date)),
-                                    " \u20BA (i\u015f verenden)"))),
-                        React.createElement("div", { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginBottom: 8 } }, PAYMS.map(m => (React.createElement("button", { key: m.id, className: "lg-choice" + (form.paymentMethod === m.id ? " is-active ko-selected-gold" : ""), onClick: () => sf({ paymentMethod: m.id }), style: { background: form.paymentMethod === m.id ? NAV : INP, color: form.paymentMethod === m.id ? 'var(--p-white)' : TX, border: '1px solid ' + (form.paymentMethod === m.id ? NAV : BOR), borderRadius: 9, padding: '9px 6px', cursor: 'pointer', fontSize: '12px', fontWeight: 470, textAlign: 'center', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, transition: 'all .15s' } },
-                            React.createElement("span", { style: { fontSize: 15 } }, m.ico),
-                            React.createElement("span", null, m.n))))))),
+                                    " \u20BA (i\u015f verenden)")))),
                     form.paymentCollect === 'no' && !form.paymentToMe && !formBalenturOdelo && React.createElement("div", {
                         style: {
                             background: 'var(--p-tint-3)',
@@ -15116,7 +15207,7 @@ function App() {
                     const amt = moneyValue(form.paymentAmount);
                     const curSym = form.paymentCurrency === 'USD' ? '$' : form.paymentCurrency === 'EUR' ? '€' : form.paymentCurrency === 'KWD' ? 'KD' : '₺';
                     const routeTxt = (form.pickup ? cardPlaceName(form.pickup) : 'Alış') + ' → ' + (form.dropoff ? cardPlaceName(form.dropoff) : form.transferType==='tour'?'Tur Adı':'Bırakış');
-                    const payTxt = form.paymentToMe ? 'Ödeme bana' : (form.paymentCollect === 'no' ? 'Tahsilat yok' : (amt > 0 ? (curSym + fr(amt)) : 'Tutar yok'));
+                    const payTxt = form.secondPay && form.paymentCollect!=='no' ? (previewQuote.issue || previewQuote.missing ? 'Tutar ve kuru kontrol edin' : 'Müşteri '+paymentAmountFormat.format(cTRY2)+' ₺') : form.paymentToMe ? 'Ödeme bana' : (form.paymentCollect === 'no' ? 'Tahsilat yok' : (amt > 0 ? (curSym + fr(amt)) : 'Tutar yok'));
                     const summary = wizStep === 1
                         ? (routeTxt + ' · ' + (form.date ? koPrettyDate(form.date) : '—') + ' ' + (form.time || ''))
                         : wizStep === 2
